@@ -26,6 +26,8 @@ import { SlotGate } from "./slotGate.js";
 import { parseMmConfig, type MmConfig } from "./config.js";
 import { WriterLock, pruneJsonl } from "./writerLock.js";
 import { Readiness, closeAllMtime, ourPoolAges, writeStatus } from "./status.js";
+import { ScoutBook } from "./scoutBook.js";
+import { fetchUniverse, scoutDecision } from "./scoutLoop.js";
 import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 
@@ -68,7 +70,16 @@ await runService("mm", async ({ config, log }) => {
   if (config.mode === "live" && !wantLive) throw new Error("live mode without MM_LIVE=1: refusing (set MM_LIVE=1 to trade, or DRY_RUN=1 for shadow only)");
   if (wantLive && config.mode !== "live") throw new Error("MM_LIVE=1 needs DRY_RUN=0 and LIVE_CONFIRMED=1");
   const rpc = new SolanaRpc(config.SOLANA_RPC_URL, { retries: 6, timeoutMs: 20_000 });
-  const book = new ShadowBook();
+  const shadow = new ShadowBook();
+  // Independent scout (MM_SCOUT=1, shadow only): its own virtual positions, fed by the same pool reads.
+  const scoutOn = process.env.MM_SCOUT === "1";
+  if (scoutOn && wantLive) throw new Error("MM_SCOUT=1 is shadow-only: refusing in live mode");
+  const scout = scoutOn ? new ScoutBook((e) => write("scout", e as unknown as Record<string, unknown>)) : null;
+  const book = {
+    pools: () => [...new Set([...shadow.pools(), ...(scout?.pools() ?? [])])],
+    onTick: (pool: string, active: number, t: number, slot?: number) => { scout?.onTick(pool, active, t); return shadow.onTick(pool, active, t, slot); },
+    checkExits: (t: number) => shadow.checkExits(t),
+  };
   let live: LiveMm | null = null;
   if (wantLive) {
     if (!config.KEYSTORE_PATH || !config.KEYSTORE_PASSPHRASE_FILE) throw new Error("MM_LIVE=1 needs KEYSTORE_PATH and KEYSTORE_PASSPHRASE_FILE");
@@ -147,20 +158,20 @@ await runService("mm", async ({ config, log }) => {
       if (ev.kind === "rebalance") {
         const bs = await binStepOf(ev.pool);
         if (!bs) continue;
-        const cmp = book.onLeaderRebalance({ position: ev.position, pool: ev.pool, binStep: bs, t, slot: tx.slot, active: ev.active, old: ev.old, next: ev.next });
+        const cmp = shadow.onLeaderRebalance({ position: ev.position, pool: ev.pool, binStep: bs, t, slot: tx.slot, active: ev.active, old: ev.old, next: ev.next });
         write("compare", { sig: info.signature, late: info.late || undefined, ...cmp });
       } else if (ev.kind === "close") {
         await live?.onLeaderClose(ev.position); // persists the close intent before returning
-        const closed = book.onClose(ev.position, t);
+        const closed = shadow.onClose(ev.position, t);
         if (closed) {
           write("leader", { t, sig: info.signature, kind: "close", position: ev.position });
           write("exits", { sig: info.signature, ...closed.exit });
         }
-      } else if (!book.has(ev.position)) {
+      } else if (!shadow.has(ev.position)) {
         const bs = await binStepOf(ev.pool);
         if (!bs) continue;
         write("leader", { t, sig: info.signature, kind: "open", position: ev.position, pool: ev.pool, binStep: bs, lower: ev.lower, width: ev.width, side: ev.side, amountX: ev.amountX.toString(), amountY: ev.amountY.toString(), blockTime: blockTime ?? null, late: info.late || undefined });
-        if (ev.side === "sol" || ev.side === "token") book.onOpen({ position: ev.position, pool: ev.pool, binStep: bs, range: { lower: ev.lower, upper: ev.lower + ev.width - 1, side: ev.side }, t, slot: tx.slot });
+        if (ev.side === "sol" || ev.side === "token") shadow.onOpen({ position: ev.position, pool: ev.pool, binStep: bs, range: { lower: ev.lower, upper: ev.lower + ev.width - 1, side: ev.side }, t, slot: tx.slot });
         if (live && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime! });
       }
     }
@@ -230,6 +241,22 @@ await runService("mm", async ({ config, log }) => {
   watcher?.start();
 
   loop("leader", TX_POLL_MS, pollLeader);
+  if (scout) {
+    const getJson = async (url: string) => {
+      const r = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (!r.ok) throw new Error(`${new URL(url).host} http ${r.status}`);
+      return r.json();
+    };
+    loop("scout", 120_000, async () => {
+      const universe = await fetchUniverse(getJson);
+      await scoutDecision({
+        book: scout, universe, nowMs: Date.now(), write,
+        activeOf: async (p) => (await readPools([p])).get(p)?.activeId,
+        leaderPools: () => shadow.pools(), // recorded for comparison only
+      });
+    });
+    log.info({ maxPositions: scout.maxPositions }, "scout: independent pool selection on (shadow, virtual positions)");
+  }
   loop("tick", TICK_MS, async () => {
     await serviceTick({ book, live, watcher, readPools, write, gate });
     readiness.tickOk();
@@ -237,7 +264,7 @@ await runService("mm", async ({ config, log }) => {
   const statsTimer = setInterval(() => {
     const stale = staleNow();
     const liveStatus = live?.status() ?? null;
-    const s = { ...book.summary(), liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feed.state.retry.length, leaderProviderErrors: feed.providerErrors, leaderScanPending: feed.state.scan?.collected.length ?? 0, wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
+    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feed.state.retry.length, leaderProviderErrors: feed.providerErrors, leaderScanPending: feed.state.scan?.collected.length ?? 0, wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
     log.info(s, "mm stats");
     write("stats", { t: Math.floor(Date.now() / 1000), ...s });
     if (liveStatus) {

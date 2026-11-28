@@ -18,6 +18,7 @@ const px = (bs, bin) => Math.pow(1 + bs / 1e4, bin); // lamports per raw token u
 
 const pos = new Map();
 const closed = [];
+const closedPaths = [];
 // Positions where some token amount had to be valued but the active bin (price) was missing:
 // treating those tokens as worth 0 swings a position from e.g. +10% to −100%, so they are
 // reported separately and never enter the totals.
@@ -90,7 +91,9 @@ for (const r of rows) {
   const value = p.y + (price ? p.x * price : 0);
   const pnl = value + p.fees - p.solIn - (p.tokInSol ?? 0);
   const pct = p.lot > 0 ? (pnl / p.lot) * 100 : null;
-  p.path.push([r.t, pct, p.lot > 0 ? (p.fees / p.lot) * 100 : null]);
+  // token share of what the position holds now (inventory), at the moment's price
+  const tokShare = value > 0 && price ? (p.x * price) / value : null;
+  p.path.push([r.t, pct, p.lot > 0 ? (p.fees / p.lot) * 100 : null, tokShare == null ? null : +(tokShare * 100).toFixed(1), r.active ?? null]);
   if (pct != null && pct > p.maxPnl) { p.maxPnl = pct; p.tMax = r.t; }
   if (pct != null && pct < p.minPnl) p.minPnl = pct;
   if (r.closed && !(p.lot > 0)) { skippedNoLot++; pos.delete(r.position); continue; }
@@ -103,6 +106,7 @@ for (const r of rows) {
     const fees = (p.fees / p.lot) * 100;
     // fee earned in the last 10 / 30 minutes before close, % of lot
     const feeAt = (t) => { let f = 0; for (const [tt, , ff] of p.path) if (tt <= t) f = ff; return f; };
+    closedPaths.push({ position: p.position, pool: p.pool, bs: p.bs, lotSol: p.lot / 1e9, t0: p.t0, tClose: r.t, path: p.path });
     closed.push({
       position: p.position, pool: p.pool, name: p.name, bs: p.bs, lotSol: p.lot / 1e9, heldMin: +((r.t - p.t0) / 60).toFixed(1), rebalances: p.n,
       t0: p.t0, tClose: r.t, adds: p.adds, removes: p.removes, claims: p.claims,
@@ -119,6 +123,8 @@ for (const r of rows) {
   }
 }
 fs.writeFileSync(`${DATA}/pnl.jsonl`, closed.map((c) => JSON.stringify(c)).join("\n") + "\n");
+// per closed position: its path [t, pnl%, fee%, token share %, active bin] for the exit study
+fs.writeFileSync(`${DATA}/pnl-paths.jsonl`, closedPaths.map((c) => JSON.stringify(c)).join("\n") + "\n");
 fs.writeFileSync(`${DATA}/pnl-unpriced.jsonl`, unpriced.map((c) => JSON.stringify(c)).join("\n") + (unpriced.length ? "\n" : ""));
 
 const q = (a, ps = [0.1, 0.25, 0.5, 0.75, 0.9]) => { const s = a.filter((x) => x != null && Number.isFinite(x)).sort((x, y) => x - y); if (!s.length) return "-"; return ps.map((p) => s[Math.min(s.length - 1, Math.floor(p * s.length))]).join(" | "); };

@@ -1,0 +1,60 @@
+import { rankUniverse, rejectionSummary, type UniversePool } from "./scout.js";
+import type { ScoutBook } from "./scoutBook.js";
+
+/** The universe: the same Meteora rankings the recorder samples (busiest + best fee/TVL), merged. */
+const SORTS: Array<[string, number]> = [["volume_1h:desc", 5], ["fee_tvl_ratio_30m:desc", 3], ["fee_tvl_ratio_1h:desc", 2]];
+
+export async function fetchUniverse(get: (url: string) => Promise<unknown>): Promise<UniversePool[]> {
+  const out: UniversePool[] = [];
+  const have = new Set<string>();
+  for (const [sort, pages] of SORTS) {
+    for (let page = 1; page <= pages; page++) {
+      const j = (await get(`https://dlmm.datapi.meteora.ag/pools?page=${page}&page_size=100&sort_by=${sort}`)) as { data?: unknown[]; pools?: unknown[] } | unknown[];
+      const rows = (Array.isArray(j) ? j : j.data ?? j.pools ?? []) as Array<Record<string, any>>;
+      if (!rows.length) break;
+      for (const p of rows) {
+        if (have.has(p.address)) continue;
+        have.add(p.address);
+        out.push({ a: p.address, n: p.name, x: p.token_x?.address, y: p.token_y?.address, bs: p.pool_config?.bin_step, tvl: p.tvl, c: p.created_at, v: p.volume, f: p.fees, ftr: p.fee_tvl_ratio, mc: p.token_x?.market_cap });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * One scout decision: exits on the new snapshot, the ranked table (with every rejection reason),
+ * then fill free slots from the top. Writes everything it decided and why.
+ */
+export async function scoutDecision(d: {
+  book: ScoutBook;
+  universe: UniversePool[];
+  nowMs: number;
+  activeOf: (pool: string) => Promise<number | undefined>;
+  write: (kind: string, obj: Record<string, unknown>) => void;
+  leaderPools?: () => string[]; // for later comparison only (not used to decide)
+}): Promise<void> {
+  const t = Math.floor(d.nowMs / 1000);
+  const byPool = new Map(d.universe.map((p) => [p.a, p]));
+  d.book.onUniverse(byPool, t);
+  const cands = rankUniverse(d.universe, d.nowMs, { held: new Set(d.book.pools()), lastExitMs: d.book.lastExitMs });
+  const chosen: Array<{ pool: string; rank?: number; score?: number; why: string }> = [];
+  const skipped: Array<{ pool: string; why: string }> = [];
+  for (const c of cands.filter((x) => x.eligible)) {
+    if (d.book.free <= 0) break;
+    const active = await d.activeOf(c.pool).catch(() => undefined);
+    if (active === undefined) { skipped.push({ pool: c.pool, why: "active_bin_unreadable" }); continue; }
+    d.book.openAt(byPool.get(c.pool)!, active, t, { rank: c.rank, score: c.score });
+    chosen.push({ pool: c.pool, rank: c.rank, score: c.score, why: `rank ${c.rank}: fee/TVL 30m ${(c.ftr30m ?? 0).toFixed(3)}%, TVL ${Math.round(c.tvl ?? 0)} USD, volume 30m ${Math.round(c.vol30m ?? 0)} USD` });
+  }
+  d.write("scout", {
+    kind: "decision", t, universe: d.universe.length, eligible: cands.filter((c) => c.eligible).length,
+    rejected: rejectionSummary(cands), top: cands.slice(0, 15), chosen, skipped, held: d.book.pools(),
+    leaderPools: d.leaderPools?.() ?? null,
+  });
+  // one observation per open virtual position per decision (2 min): the raw data for the offline fee estimate
+  for (const p of d.book.open.values()) {
+    const u = byPool.get(p.pool);
+    d.write("scout", { kind: "obs", t, id: p.id, pool: p.pool, active: p.lastActive, range: p.range, x: p.x, y: p.y, moves: p.moves, inRangeSec: p.inRangeSec, ftr: u?.ftr ?? null, fees: u?.f ?? null, vol: u?.v ?? null, tvl: u?.tvl ?? null, inUniverse: !!u });
+  }
+}
