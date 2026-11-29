@@ -564,3 +564,7 @@ Kullanıcı: "dashboard'u public erişime aç, sadece ben, mobil + web, kullanı
 ## 31. Deneme geçmişini silme (25 Kasım 2026)
 
 Kullanıcı: "dry run geçmişini silelim, artık live kalacak sadece". CLI `data:purge-dry-run [--yes]`: `positions.dry_run = true` (PnL snapshot'ları cascade ile) ve `txs.dry_run = true` satırlarını tek transaction'da siler; önce silinecek/kalacak sayıları gösterir, "DELETE" yazılmadan silmez. Canlı veriye dokunmaz. Sunucuda önce `deploy/backup.sh` ile yedek alınır.
+
+## 32. SkySpeedBot adı (29 Kasım 2026)
+
+Kullanıcı: İlginç (BviQ) market-making motorunun adı **SkySpeedBot** (eski konuşma adı "Meridian"; repoda hiç geçmiyordu). Raporlarda, belgelerde ve konuşmalarda bu ad kullanılır. Kodda (`apps/mm`, `@binflip/mm`), Docker projesinde (`binflip-mm`), sunucu klasörlerinde (`~/binflip-mm`, `mm-data`, tmux `mm`) ve ayarlarda (`MM_*`) kısaltma `mm` kalır; bunları değiştirmek pilotun durdurulup yeniden kurulmasını ve ileri testin kayıt yollarının değişmesini gerektirir, ayrı bir kararla yapılır.

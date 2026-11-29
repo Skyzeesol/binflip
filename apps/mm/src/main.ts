@@ -33,7 +33,7 @@ import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 
 /**
- * mm — İlginç (BviQ) market-making engine, SHADOW mode.
+ * SkySpeedBot (code name: mm) — İlginç (BviQ) market-making engine, SHADOW mode.
  *
  * Mirrors the leader's open positions, reads each pool's active bin every MM_TICK_MS,
  * runs the engine (packages/core/src/mm) and scores every leader rebalance against our

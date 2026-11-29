@@ -2,6 +2,7 @@
   "name": "@binflip/mm",
   "private": true,
   "version": "0.1.0",
+  "description": "SkySpeedBot: İlginç (BviQ) market-making engine (shadow, live pilot, scout)",
   "type": "module",
   "main": "dist/main.js",
   "scripts": {

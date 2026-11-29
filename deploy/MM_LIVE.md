@@ -1,4 +1,6 @@
-# İlginç motoru (apps/mm): küçük canlı test
+# SkySpeedBot (kodda `apps/mm`): küçük canlı test
+
+**SkySpeedBot**, İlginç (BviQ) cüzdanının market-making motorunun adıdır (eski konuşma adı: Meridian). Kodda, Docker projesinde (`binflip-mm`), klasörlerde (`mm-data`) ve ayarlarda (`MM_*`) kısaltması `mm` olarak kalır.
 
 Bu kurulum **Binflip'e dokunmaz**: ayrı klasör, ayrı Docker projesi (`binflip-mm`), ayrı cüzdan.
 Postgres/Redis kullanmaz. Anahtarı girmek ve canlıya almak **senin** adımın.
