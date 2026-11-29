@@ -35,6 +35,7 @@ export class FakeChain {
   sol = 10_000_000_000n; // wallet lamports
   tokens = new Map<string, bigint>();
   accounts = new Map<string, { pool: string; lower: number; upper: number; x: bigint; y: bigint }>();
+  simulateWithdrawCalls = 0;
   sigs = new Map<string, SigRec>();
   /** Active bin per pool as the SDK sees it when building (tests may move it under us). */
   active = new Map<string, number>();
@@ -111,6 +112,7 @@ export class FakeChain {
       },
       simulateWithdraw: async (_pool: string, position: string) => {
         await c.gate("simulateWithdraw");
+        c.simulateWithdrawCalls++;
         const a = c.accounts.get(position);
         return { x: a?.x ?? 0n, y: a?.y ?? 0n };
       },

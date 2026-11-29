@@ -297,3 +297,20 @@ describe("shadow timing by slot (exact range ≠ on time)", () => {
     expect(leaderMove(b2, 1001).outcome).toBe("missed");
   });
 });
+
+import { mmMoveAdds } from "./plan.js";
+describe("mmMoveAdds: one side per move", () => {
+  it("token side ignores SOL left over (fees), SOL side ignores token dust", () => {
+    const t = mmMoveAdds(5_000_000n, 190_000n, 100, 1251, "token");
+    expect(t).toHaveLength(1);
+    expect(t[0]!).toMatchObject({ minDeltaId: 1, maxDeltaId: 1, y0: 0n });
+    const s = mmMoveAdds(122n, 64_000_000n, 100, 1230, "sol");
+    expect(s).toHaveLength(1);
+    expect(s[0]!).toMatchObject({ minDeltaId: -1, maxDeltaId: -1, x0: 0n });
+  });
+  it("chosen side empty: the held side goes back on its own side, not stranded", () => {
+    const a = mmMoveAdds(0n, 50_000_000n, 100, 10, "token");
+    expect(a).toHaveLength(1);
+    expect(a[0]!).toMatchObject({ minDeltaId: -1, maxDeltaId: -1 });
+  });
+});

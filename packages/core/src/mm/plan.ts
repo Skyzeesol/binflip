@@ -1,4 +1,4 @@
-import { mmWidth, type MmRange } from "./engine.js";
+import { mmWidth, type MmRange, type MmSide } from "./engine.js";
 
 /** One rebalance_liquidity add segment, relative to the active bin (SDK / IDL shape). */
 export interface MmAdd {
@@ -53,6 +53,18 @@ export function mmAddsAt(x: bigint, y: bigint, binStep: number, active: number, 
   const pActive = mmBinPrice(binStep, active);
   // 1e-6 haircut: float precision on very large raw amounts must never ask for more tokens than we hold.
   return mmAdds(x, y, binStep).map((a) => (a.x0 > 0n ? { ...a, x0: BigInt(Math.floor(Number(a.x0) * pActive * (1 - 1e-6))) } : a));
+}
+
+/**
+ * What one move re-deposits: ONLY the side the engine moves to (BviQ never deposits both sides:
+ * 0 of 23,829 archived moves, 29 Nov). The other side's remainder (fees the program claims to the
+ * wallet in the same transaction, dust) stays in the wallet. If the chosen side is empty but the
+ * other is not (should not happen: a 2-bin escape means every bin was crossed), the held side goes
+ * back on its own side rather than being stranded.
+ */
+export function mmMoveAdds(x: bigint, y: bigint, binStep: number, active: number, side: MmSide, keep = MM_REDEPOSIT_KEEP): MmAdd[] {
+  if (side === "sol" ? y > 0n : x > 0n) return mmAddsAt(side === "sol" ? 0n : x, side === "sol" ? y : 0n, binStep, active, keep);
+  return mmAddsAt(side === "sol" ? x : 0n, side === "sol" ? 0n : y, binStep, active, keep);
 }
 
 /** The range our position covers after these adds. */

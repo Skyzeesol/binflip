@@ -6,7 +6,7 @@ import {
   MM_TRIGGER_BINS,
   TxSender,
   WSOL_MINT,
-  mmAddsAt,
+  mmMoveAdds,
   mmDecide,
   mmIdleExpired,
   mmPlace,
@@ -463,15 +463,19 @@ export class LiveMm {
       // An earlier rebalance with an unknown outcome decides first: never two on top of each other.
       if ((await this.settleRebalance(p)) !== "none") return;
       const removes = [{ minBinId: p.range.lower, maxBinId: p.range.upper, bps: 10_000 }];
+      // only the side the engine moves to goes back in (the leader never deposits both sides)
+      const side = distance > 0 ? "sol" : "token";
       const prep = async () => {
-        const held = await this.builder.simulateWithdraw(p.pool, p.position, removes);
-        const build = (at: number) => {
-          const adds = mmAddsAt(held.x, held.y, p.binStep, at);
+        const build = async (at: number) => {
+          // what the withdrawal yields depends on where the price is: simulate it for every plan
+          const held = await this.builder.simulateWithdraw(p.pool, p.position, removes);
+          const adds = mmMoveAdds(held.x, held.y, p.binStep, at, side);
           if (!adds.length) throw new Error("empty position");
-          return this.builder.rebalanceOne({
+          const built = await this.builder.rebalanceOne({
             pool: p.pool, position: p.position, removes, adds,
             favorX: false, claimFee: true, maxActiveBinSlippage: this.opts.slippageBins, slippagePct: 1,
-          }).then((built) => ({ built, adds, at }));
+          });
+          return { built, adds, at, held };
         };
         let r = await build(active);
         // The SDK refetches the pool and its add deltas are relative to ITS active bin: if that is
@@ -480,7 +484,7 @@ export class LiveMm {
           r = await build(r.built.activeId);
           if (r.built.activeId !== undefined && r.built.activeId !== r.at) throw new Error(`active bin moved while building (${r.at} → ${r.built.activeId})`);
         }
-        return { ...r, held };
+        return r;
       };
       const { built, adds, at, held } = await withTimeout(prep(), PREP_TIMEOUT_MS, "rebalance preparation");
       if (p.closeRequested) {

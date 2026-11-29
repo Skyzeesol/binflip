@@ -167,6 +167,33 @@ describe("B5 ranges and budget follow the chain", () => {
     expect({ lower: p.range.lower, upper: p.range.upper }).toEqual({ lower: acct.lower, upper: acct.upper });
   });
 
+  it("a move re-deposits only the side it moves to: SOL fees next to a token position stay out (leader: never both sides)", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    const p0 = await openOne(c, m);
+    // the price fell through our SOL bin: the position is token now, plus SOL fees the program will claim
+    const acct = c.accounts.get(p0.position)!;
+    acct.x = 5_000_000n; acct.y = 190_000n;
+    const at = p0.range.lower - 3; // 3 bins below: escape DOWN → token side above the price
+    c.active.set("P", at);
+    m.mm.onTick("P", at);
+    await flush();
+    const p = m.ours()[0]!;
+    expect({ lower: p.range.lower, upper: p.range.upper }).toEqual({ lower: at + 1, upper: at + 1 }); // was [at-1, at+1]
+  });
+
+  it("a re-plan at the SDK's active bin simulates the withdrawal again (amounts depend on the price)", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    const p0 = await openOne(c, m);
+    const planned = p0.range.upper + 5;
+    c.active.set("P", planned + 1);
+    const before = c.simulateWithdrawCalls;
+    m.mm.onTick("P", planned);
+    await flush();
+    expect(c.simulateWithdrawCalls - before).toBe(2);
+  });
+
   it("restart re-reads every position's range from chain", async () => {
     const c = new FakeChain();
     const m = make(c);
