@@ -1,0 +1,128 @@
+{
+ "recorderDir": "/home/claude/ilginc/live",
+ "generatedAt": "2026-11-29T18:07:20.059Z",
+ "opensTotal": 158,
+ "opensMatched": 117,
+ "opensNoSnapshotWithin5min": 10,
+ "opensPoolNotInSnapshot": 31,
+ "opensBySide": {
+  "sol": 158
+ },
+ "matchedSolY": 117,
+ "train": 58,
+ "test": 59,
+ "split": "2026-11-27T21:55:50.000Z",
+ "firstOpen": "2026-11-25T18:37:29.000Z",
+ "lastOpen": "2026-11-29T18:05:57.000Z",
+ "shards": {
+  "tx": {
+   "files": 92,
+   "first": "tx.2026112523.jsonl.gz",
+   "last": "tx.2026112918.jsonl.gz"
+  },
+  "universe": {
+   "files": 92,
+   "first": "universe.2026112523.jsonl.gz",
+   "last": "universe.2026112918.jsonl.gz"
+  },
+  "dex": {
+   "files": 68,
+   "first": "dex.2026112623.jsonl.gz",
+   "last": "dex.2026112918.jsonl.gz"
+  },
+  "pool": {
+   "files": 92,
+   "first": "pool.2026112523.jsonl.gz",
+   "last": "pool.2026112918.jsonl.gz"
+  }
+ },
+ "universeSnapshots": 2308,
+ "dexRecords": 82,
+ "medianOthersPerOpen": 330,
+ "scoutV0": {
+  "tvl>=3000": {
+   "train": {
+    "n": 58,
+    "known": 58,
+    "missed": 1,
+    "missedPct": 1.7,
+    "others": 17597,
+    "othersKnown": 17597,
+    "removed": 6053,
+    "removedPct": 34.4
+   },
+   "test": {
+    "n": 59,
+    "known": 59,
+    "missed": 2,
+    "missedPct": 3.4,
+    "others": 19837,
+    "othersKnown": 19837,
+    "removed": 8792,
+    "removedPct": 44.3
+   }
+  },
+  "vol_30m>=3000": {
+   "train": {
+    "n": 58,
+    "known": 58,
+    "missed": 26,
+    "missedPct": 44.8,
+    "others": 17597,
+    "othersKnown": 17597,
+    "removed": 15311,
+    "removedPct": 87
+   },
+   "test": {
+    "n": 59,
+    "known": 59,
+    "missed": 30,
+    "missedPct": 50.8,
+    "others": 19837,
+    "othersKnown": 19837,
+    "removed": 17999,
+    "removedPct": 90.7
+   }
+  },
+  "ageH>=1": {
+   "train": {
+    "n": 58,
+    "known": 58,
+    "missed": 7,
+    "missedPct": 12.1,
+    "others": 17597,
+    "othersKnown": 17577,
+    "removed": 142,
+    "removedPct": 0.8
+   },
+   "test": {
+    "n": 59,
+    "known": 59,
+    "missed": 12,
+    "missedPct": 20.3,
+    "others": 19837,
+    "othersKnown": 19819,
+    "removed": 133,
+    "removedPct": 0.7
+   }
+  },
+  "combined": {
+   "train": {
+    "n": 58,
+    "missed": 33,
+    "missedPct": 56.9,
+    "others": 17597,
+    "removed": 15377,
+    "removedPct": 87.4
+   },
+   "test": {
+    "n": 59,
+    "missed": 40,
+    "missedPct": 67.8,
+    "others": 19837,
+    "removed": 18050,
+    "removedPct": 91
+   }
+  }
+ }
+}
