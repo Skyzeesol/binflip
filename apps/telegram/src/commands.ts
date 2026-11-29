@@ -2,6 +2,7 @@ import { and, eq, gte, sql } from "drizzle-orm";
 import type { Logger } from "@binflip/core";
 import { schema, type DbHandle } from "@binflip/db";
 import type { OpenWizard, Keyboard } from "./wizard.js";
+import type { PositionsRemote } from "./positions.js";
 
 type Db = DbHandle["db"];
 
@@ -14,6 +15,7 @@ interface Update {
 const HELP = [
   "Binflip komutları:",
   "/durum: botun durumu, açık pozisyonlar, son 24 saat",
+  "/pozlar: açık pozisyonlar; dokunarak yönet (claim, compound, azalt, kapat, TP/SL)",
   "/stop: ACİL DURDUR (yeni açma/ekleme durur, çıkışlar liderle devam eder)",
   "/devam: acil durdurmayı kaldır",
   "Token CA gönder: havuzlarını listeler, seçtiğin havuzda pozisyon açar (havuz adresi ya da Meteora linki de olur; /ac <adres> da çalışır)",
@@ -35,6 +37,7 @@ export class CommandPoller {
     private readonly db: Db,
     private readonly log: Logger,
     private readonly wizard: OpenWizard | null = null,
+    private readonly positions: PositionsRemote | null = null,
   ) {}
 
   start() {
@@ -70,10 +73,11 @@ export class CommandPoller {
   private async handle(u: Update) {
     const cb = u.callback_query;
     if (cb) {
-      if (String(cb.message?.chat.id) !== this.chatId || !this.wizard) return;
+      if (String(cb.message?.chat.id) !== this.chatId) return;
       await this.call("answerCallbackQuery", { callback_query_id: cb.id });
-      const r = await this.wizard.answer(this.chatId, cb.data ?? "");
-      await this.send(r.text, r.keyboard);
+      const data = cb.data ?? "";
+      const r = this.positions?.isCallback(data) ? await this.positions.answer(this.chatId, data) : this.wizard ? await this.wizard.answer(this.chatId, data) : null;
+      if (r) await this.send(r.text, r.keyboard);
       return;
     }
     const msg = u.message;
@@ -82,6 +86,19 @@ export class CommandPoller {
     if (this.wizard && cmd === "/iptal") {
       await this.send(this.wizard.cancel(this.chatId).text);
       return;
+    }
+    if (["/pozlar", "/poz", "/positions"].includes(cmd) && this.positions) {
+      const r = await this.positions.list();
+      await this.send(r.text, r.keyboard);
+      return;
+    }
+    // A typed TP/SL answer for a position being edited ("15/10", "kapalı").
+    if (this.positions && !cmd.startsWith("/")) {
+      const r = await this.positions.onText(this.chatId, msg.text);
+      if (r) {
+        await this.send(r.text, r.keyboard);
+        return;
+      }
     }
     if (this.wizard && !["/durum", "/status", "/stop", "/devam", "/resume", "/yardim", "/help", "/start"].includes(cmd)) {
       const r = await this.wizard.onText(this.chatId, msg.text);

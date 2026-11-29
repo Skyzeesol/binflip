@@ -1,9 +1,10 @@
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
-import { QUEUES, runService, type NotificationJob, type OpenJob } from "@binflip/core";
+import { QUEUES, runService, type ManagementJob, type NotificationJob, type OpenJob } from "@binflip/core";
 import { createDb } from "@binflip/db";
 import { CommandPoller } from "./commands.js";
 import { OpenWizard } from "./wizard.js";
+import { PositionsRemote } from "./positions.js";
 import { eq } from "drizzle-orm";
 import { schema } from "@binflip/db";
 
@@ -56,10 +57,12 @@ await runService("telegram", async ({ config, log }) => {
     return u.id;
   };
   const wizard = new OpenWizard(openQueue, ownerId);
-  const commands = token && chatId ? new CommandPoller(token, chatId, db, log, wizard) : null;
+  const managementQueue = new Queue<ManagementJob>(QUEUES.MANAGEMENT, { connection });
+  const positions = new PositionsRemote(db, managementQueue, ownerId);
+  const commands = token && chatId ? new CommandPoller(token, chatId, db, log, wizard, positions) : null;
   commands?.start();
   return {
     checks: { postgres: ping, redis: async () => void (await connection.ping()) },
-    cleanups: [async () => commands?.stop(), () => openQueue.close(), () => close(), async () => void (await connection.quit()), () => worker.close()],
+    cleanups: [async () => commands?.stop(), () => openQueue.close(), () => managementQueue.close(), () => close(), async () => void (await connection.quit()), () => worker.close()],
   };
 });
