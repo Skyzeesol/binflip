@@ -48,3 +48,24 @@ describe("scout ranking (v0 rules)", () => {
     expect(by.longago.eligible).toBe(true);
   });
 });
+
+describe("scout decision record", () => {
+  it("writes the full candidate table (every pool, eligible or not) next to the decision", async () => {
+    const { ScoutBook } = await import("../src/scoutBook.js");
+    const { scoutDecision } = await import("../src/scoutLoop.js");
+    const out: Array<[string, any]> = [];
+    const pools = [pool("ok"), pool("usdc", { y: "USDC" }), ...Array.from({ length: 20 }, (_, i) => pool(`p${i}`))];
+    await scoutDecision({ book: new ScoutBook(() => {}), universe: pools, nowMs: NOW, activeOf: async () => 0, write: (k, o) => out.push([k, o]) });
+    const uni = out.find(([k]) => k === "scout-universe")![1];
+    expect(uni.rows).toHaveLength(22);
+    const col = (r: unknown[], c: string) => r[uni.cols.indexOf(c)];
+    const usdc = uni.rows.find((r: unknown[]) => col(r, "pool") === "usdc");
+    expect(col(usdc, "eligible")).toBe(0);
+    expect(col(usdc, "reasons")).toEqual(["sol_not_y"]);
+    expect(col(usdc, "feeTvl")).toEqual({ "30m": 0.01 });
+    const dec = out.find(([k, o]) => k === "scout" && o.kind === "decision")![1];
+    expect(dec.top).toHaveLength(15);
+    const { sig4 } = await import("../src/scoutLoop.js");
+    expect(sig4({ a: 1.23456789, b: [93720.3931, 7], c: null })).toEqual({ a: 1.235, b: [93720, 7], c: null });
+  });
+});

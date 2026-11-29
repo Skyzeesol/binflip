@@ -43,3 +43,27 @@ describe("scout virtual positions", () => {
     expect(b.open.size).toBe(1);
   });
 });
+
+describe("scout book survives a restart", () => {
+  it("restores open positions and exit cooldowns; the gap is reported as downtime, not in-range time", () => {
+    const a = new ScoutBook(() => {});
+    a.openAt(pool(), 0, 1000, { rank: 1 });
+    a.onTick("POOL", -1, 1060); // in range for 60 s
+    a.lastExitMs.set("OTHER", 900_000);
+    const snap = JSON.parse(JSON.stringify(a.snapshot(1100)));
+
+    const ev: ScoutEvent[] = [];
+    const b = new ScoutBook((e) => ev.push(e));
+    b.restore(snap, 1700); // down for 600 s
+    expect(b.pools()).toEqual(["POOL"]);
+    expect(b.lastExitMs.get("OTHER")).toBe(900_000);
+    expect(ev).toEqual([{ kind: "resume", t: 1700, id: expect.stringMatching(/^v1-/), pool: "POOL", gapSec: 600, downtimeSec: 600 }]);
+    b.onTick("POOL", -1, 1710);
+    expect(b.open.get("POOL")!.inRangeSec).toBe(70); // 60 before + 10 after, not the 600 s gap
+    // new ids do not collide with restored ones
+    b.openAt(pool({ a: "P2" }), 0, 1720, {});
+    expect(b.open.get("P2")!.id.startsWith("v2-")).toBe(true);
+    b.exit(b.open.get("POOL")!, 1800, "max_hold");
+    expect((ev.at(-1) as Extract<ScoutEvent, { kind: "exit" }>).downtimeSec).toBe(600);
+  });
+});

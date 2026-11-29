@@ -39,12 +39,24 @@ export interface VirtualPosition {
   belowFeeStreak: number;
   inRangeSec: number;
   lastTickAt: number;
+  /** seconds the service was down while this position was open (restarts): not simulated, reported */
+  downtimeSec?: number;
+}
+
+/** What survives a restart (written to MM_OUT_DIR/scout-book.json after every change). */
+export interface ScoutSnapshot {
+  v: 1;
+  savedAt: number; // s
+  seq: number;
+  open: VirtualPosition[];
+  lastExitMs: Array<[string, number]>;
 }
 
 export type ScoutEvent =
   | { kind: "open"; t: number; p: VirtualPosition }
   | { kind: "move"; t: number; id: string; pool: string; active: number; from: MmRange; to: MmRange; x: number; y: number }
-  | { kind: "exit"; t: number; id: string; pool: string; reason: string; heldMin: number; moves: number; valueLamports: number; costsLamports: number; active: number; x: number; y: number; inRangePct: number };
+  | { kind: "exit"; t: number; id: string; pool: string; reason: string; heldMin: number; moves: number; valueLamports: number; costsLamports: number; active: number; x: number; y: number; inRangePct: number; downtimeSec: number }
+  | { kind: "resume"; t: number; id: string; pool: string; gapSec: number; downtimeSec: number };
 
 export class ScoutBook {
   readonly open = new Map<string, VirtualPosition>(); // by pool
@@ -52,6 +64,28 @@ export class ScoutBook {
   private seq = 0;
 
   constructor(private readonly emit: (e: ScoutEvent) => void, readonly maxPositions = 3) {}
+
+  snapshot(t: number): ScoutSnapshot {
+    return { v: 1, savedAt: t, seq: this.seq, open: [...this.open.values()].map((p) => ({ ...p, range: { ...p.range }, entry: { ...p.entry } })), lastExitMs: [...this.lastExitMs] };
+  }
+
+  /**
+   * Continue from a saved book after a restart. The gap is not simulated: the next tick converts
+   * whatever the price crossed meanwhile, the gap is not counted as in-range time, and each
+   * position carries its total downtime (reported on exit, so restarted positions can be excluded).
+   */
+  restore(snap: ScoutSnapshot, t: number): void {
+    if (snap?.v !== 1) return;
+    this.seq = Math.max(this.seq, snap.seq);
+    for (const [pool, ms] of snap.lastExitMs) this.lastExitMs.set(pool, ms);
+    const gapSec = Math.max(0, t - snap.savedAt);
+    for (const p of snap.open) {
+      p.downtimeSec = (p.downtimeSec ?? 0) + gapSec;
+      p.lastTickAt = t;
+      this.open.set(p.pool, p);
+      this.emit({ kind: "resume", t, id: p.id, pool: p.pool, gapSec, downtimeSec: p.downtimeSec });
+    }
+  }
 
   pools(): string[] {
     return [...this.open.keys()];
@@ -117,6 +151,7 @@ export class ScoutBook {
       kind: "exit", t, id: p.id, pool: p.pool, reason, heldMin: +(held / 60).toFixed(1), moves: p.moves,
       valueLamports: Math.round(value), costsLamports: COST_OPEN_LAMPORTS + p.moves * COST_MOVE_LAMPORTS,
       active: p.lastActive, x: p.x, y: p.y, inRangePct: +((p.inRangeSec / held) * 100).toFixed(1),
+      downtimeSec: p.downtimeSec ?? 0,
     });
   }
 }

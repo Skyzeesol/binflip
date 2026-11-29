@@ -4,6 +4,13 @@ import type { ScoutBook } from "./scoutBook.js";
 /** The universe: the same Meteora rankings the recorder samples (busiest + best fee/TVL), merged. */
 const SORTS: Array<[string, number]> = [["volume_1h:desc", 5], ["fee_tvl_ratio_30m:desc", 3], ["fee_tvl_ratio_1h:desc", 2]];
 
+/** 4 significant digits, recursively (the universe table is large: ~600 pools every 2 min). */
+export const sig4 = (v: unknown): unknown =>
+  typeof v === "number" ? (Number.isInteger(v) ? v : Number(v.toPrecision(4)))
+  : Array.isArray(v) ? v.map(sig4)
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, sig4(x)]))
+  : v;
+
 export async function fetchUniverse(get: (url: string) => Promise<unknown>): Promise<UniversePool[]> {
   const out: UniversePool[] = [];
   const have = new Set<string>();
@@ -47,6 +54,16 @@ export async function scoutDecision(d: {
     d.book.openAt(byPool.get(c.pool)!, active, t, { rank: c.rank, score: c.score });
     chosen.push({ pool: c.pool, rank: c.rank, score: c.score, why: `rank ${c.rank}: fee/TVL 30m ${(c.ftr30m ?? 0).toFixed(3)}%, TVL ${Math.round(c.tvl ?? 0)} USD, volume 30m ${Math.round(c.vol30m ?? 0)} USD` });
   }
+  // the full candidate table (every pool, eligible or not, with its raw windows): lets pools we did
+  // NOT pick be compared later. One line per decision, its own file (larger than the decision log).
+  d.write("scout-universe", {
+    t,
+    rows: cands.map((c) => {
+      const u = byPool.get(c.pool)!;
+      return [c.pool, u.n ?? null, u.bs ?? null, sig4(u.tvl ?? null), u.c ?? null, sig4(u.mc ?? null), sig4(u.v ?? null), sig4(u.f ?? null), sig4(u.ftr ?? null), c.eligible ? 1 : 0, c.reasons, c.score ?? null, c.rank ?? null];
+    }),
+    cols: ["pool", "name", "binStep", "tvl", "created", "mcap", "volume", "fees", "feeTvl", "eligible", "reasons", "score", "rank"],
+  });
   d.write("scout", {
     kind: "decision", t, universe: d.universe.length, eligible: cands.filter((c) => c.eligible).length,
     rejected: rejectionSummary(cands), top: cands.slice(0, 15), chosen, skipped, held: d.book.pools(),

@@ -43,9 +43,9 @@ describe("one writer per data directory", () => {
   });
   it("record files older than the retention are pruned, state files are kept", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prune-"));
-    for (const f of ["compare.2026-01-01.jsonl", "compare.2026-11-27.jsonl", "live-state.json", "leader-feed.json"]) fs.writeFileSync(path.join(dir, f), "x");
-    expect(pruneJsonl(dir, 14, Date.parse("2026-11-28T12:00:00Z"))).toEqual(["compare.2026-01-01.jsonl"]);
-    expect(fs.readdirSync(dir).sort()).toEqual(["compare.2026-11-27.jsonl", "leader-feed.json", "live-state.json"]);
+    for (const f of ["compare.2026-01-01.jsonl", "compare.2026-11-27.jsonl", "scout-universe.2026-01-01.jsonl.gz", "scout-universe.2026-11-27.jsonl.gz", "live-state.json", "leader-feed.json", "scout-book.json"]) fs.writeFileSync(path.join(dir, f), "x");
+    expect(pruneJsonl(dir, 14, Date.parse("2026-11-28T12:00:00Z"))).toEqual(["compare.2026-01-01.jsonl", "scout-universe.2026-01-01.jsonl.gz"]);
+    expect(fs.readdirSync(dir).sort()).toEqual(["compare.2026-11-27.jsonl", "leader-feed.json", "live-state.json", "scout-book.json", "scout-universe.2026-11-27.jsonl.gz"]);
   });
 });
 

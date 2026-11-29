@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import {
   ShadowBook,
   SolanaRpc,
@@ -74,7 +75,16 @@ await runService("mm", async ({ config, log }) => {
   // Independent scout (MM_SCOUT=1, shadow only): its own virtual positions, fed by the same pool reads.
   const scoutOn = process.env.MM_SCOUT === "1";
   if (scoutOn && wantLive) throw new Error("MM_SCOUT=1 is shadow-only: refusing in live mode");
-  const scout = scoutOn ? new ScoutBook((e) => write("scout", e as unknown as Record<string, unknown>)) : null;
+  // the scout's virtual positions survive restarts (MM_OUT_DIR/scout-book.json, saved after every change)
+  const scoutFile = path.join(OUT_DIR, "scout-book.json");
+  const saveScout = () => {
+    if (!scout) return;
+    try {
+      fs.writeFileSync(scoutFile + ".tmp", JSON.stringify(scout.snapshot(Math.floor(Date.now() / 1000))));
+      fs.renameSync(scoutFile + ".tmp", scoutFile);
+    } catch (err) { log.error({ err: (err as Error).message }, "scout book save failed"); }
+  };
+  const scout = scoutOn ? new ScoutBook((e) => { write("scout", e as unknown as Record<string, unknown>); if (e.kind !== "resume") saveScout(); }) : null;
   const book = {
     pools: () => [...new Set([...shadow.pools(), ...(scout?.pools() ?? [])])],
     onTick: (pool: string, active: number, t: number, slot?: number) => { scout?.onTick(pool, active, t); return shadow.onTick(pool, active, t, slot); },
@@ -108,9 +118,12 @@ await runService("mm", async ({ config, log }) => {
   // fatal: trading state lives in the state files, these are records.
   const day = () => new Date().toISOString().slice(0, 10);
   let writeErrors = 0, lastWriteErrorLog = 0;
+  const GZ_KINDS = new Set(["scout-universe"]); // large: one gzip member per line (zcat reads them all)
   const write = (kind: string, obj: unknown) => {
     try {
-      fs.appendFileSync(path.join(OUT_DIR, `${kind}.${day()}.jsonl`), JSON.stringify(obj) + "\n");
+      const line = JSON.stringify(obj) + "\n";
+      if (GZ_KINDS.has(kind)) fs.appendFileSync(path.join(OUT_DIR, `${kind}.${day()}.jsonl.gz`), zlib.gzipSync(line));
+      else fs.appendFileSync(path.join(OUT_DIR, `${kind}.${day()}.jsonl`), line);
     } catch (err) {
       writeErrors++;
       if (Date.now() - lastWriteErrorLog > 60_000) { lastWriteErrorLog = Date.now(); log.error({ err: (err as Error).message, writeErrors }, "record write failed"); }
@@ -118,6 +131,11 @@ await runService("mm", async ({ config, log }) => {
   };
   const pruned = pruneJsonl(OUT_DIR, cfg.keepDays);
   if (pruned.length) log.info({ pruned: pruned.length }, "old record files removed");
+  // after write() exists: restore emits a resume record per position
+  if (scout && fs.existsSync(scoutFile)) {
+    try { scout.restore(JSON.parse(fs.readFileSync(scoutFile, "utf8")), Math.floor(Date.now() / 1000)); }
+    catch (err) { log.error({ err: (err as Error).message }, "scout book unreadable: starting empty"); }
+  }
 
   // ── pool state ──────────────────────────────────────────────────────────────
   async function readPools(pools: string[]): Promise<Map<string, { activeId: number; binStep: number; slot: number }>> {
@@ -254,6 +272,7 @@ await runService("mm", async ({ config, log }) => {
         activeOf: async (p) => (await readPools([p])).get(p)?.activeId,
         leaderPools: () => shadow.pools(), // recorded for comparison only
       });
+      saveScout();
     });
     log.info({ maxPositions: scout.maxPositions }, "scout: independent pool selection on (shadow, virtual positions)");
   }

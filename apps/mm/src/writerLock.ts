@@ -40,12 +40,12 @@ export class WriterLock {
   }
 }
 
-/** Delete `<kind>.<YYYY-MM-DD>.jsonl` files older than keepDays (state and lock files are kept). */
+/** Delete `<kind>.<YYYY-MM-DD>.jsonl[.gz]` files older than keepDays (state and lock files are kept). */
 export function pruneJsonl(dir: string, keepDays: number, now = Date.now()): string[] {
   const cutoff = new Date(now - keepDays * 86_400_000).toISOString().slice(0, 10);
   const removed: string[] = [];
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-    const m = /\.(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f);
+    const m = /\.(\d{4}-\d{2}-\d{2})\.jsonl(\.gz)?$/.exec(f);
     if (m && m[1]! < cutoff) { fs.unlinkSync(path.join(dir, f)); removed.push(f); }
   }
   return removed;
