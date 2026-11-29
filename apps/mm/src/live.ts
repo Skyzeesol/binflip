@@ -463,30 +463,39 @@ export class LiveMm {
       // An earlier rebalance with an unknown outcome decides first: never two on top of each other.
       if ((await this.settleRebalance(p)) !== "none") return;
       const removes = [{ minBinId: p.range.lower, maxBinId: p.range.upper, bps: 10_000 }];
-      // only the side the engine moves to goes back in (the leader never deposits both sides)
-      const side = distance > 0 ? "sol" : "token";
       const prep = async () => {
+        // Every plan decides afresh at ITS active bin: whether to move at all, and to which side
+        // (only that side goes back in: the leader never deposits both sides).
         const build = async (at: number) => {
+          const d = mmDecide(p.range, at, p.binStep, MM_TRIGGER_BINS);
+          if (d.kind !== "rebalance") return { hold: true as const, at, distance: d.distance };
           // what the withdrawal yields depends on where the price is: simulate it for every plan
           const held = await this.builder.simulateWithdraw(p.pool, p.position, removes);
-          const adds = mmMoveAdds(held.x, held.y, p.binStep, at, side);
+          const adds = mmMoveAdds(held.x, held.y, p.binStep, at, d.next.side);
           if (!adds.length) throw new Error("empty position");
           const built = await this.builder.rebalanceOne({
             pool: p.pool, position: p.position, removes, adds,
             favorX: false, claimFee: true, maxActiveBinSlippage: this.opts.slippageBins, slippagePct: 1,
           });
-          return { built, adds, at, held };
+          return { hold: false as const, built, adds, at, held, distance: d.distance };
         };
         let r = await build(active);
         // The SDK refetches the pool and its add deltas are relative to ITS active bin: if that is
         // not the bin we planned with, plan again against it (once); a second move → next tick.
-        if (r.built.activeId !== undefined && r.built.activeId !== r.at) {
+        if (!r.hold && r.built.activeId !== undefined && r.built.activeId !== r.at) {
           r = await build(r.built.activeId);
-          if (r.built.activeId !== undefined && r.built.activeId !== r.at) throw new Error(`active bin moved while building (${r.at} → ${r.built.activeId})`);
+          if (!r.hold && r.built.activeId !== undefined && r.built.activeId !== r.at) throw new Error(`active bin moved while building (${r.at} → ${r.built.activeId})`);
         }
         return r;
       };
-      const { built, adds, at, held } = await withTimeout(prep(), PREP_TIMEOUT_MS, "rebalance preparation");
+      const plan = await withTimeout(prep(), PREP_TIMEOUT_MS, "rebalance preparation");
+      if (plan.hold) {
+        // the price came back in range / within the trigger at the SDK's bin: nothing to send
+        this.record("live", { t, kind: "rebalance_dropped", reason: "no_move_at_sdk_bin", position: p.position, pool: p.pool, plannedActive: active, active: plan.at, distance: plan.distance });
+        return;
+      }
+      const { built, adds, at, held } = plan;
+      distance = plan.distance;
       if (p.closeRequested) {
         this.record("live", { t, kind: "rebalance_dropped", reason: "close_requested", position: p.position, pool: p.pool });
         return;
