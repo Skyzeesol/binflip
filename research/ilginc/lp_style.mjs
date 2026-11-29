@@ -21,7 +21,7 @@ if (mode === "rpc") {
   const rpc = async (m, p) => { for (let i = 0; i < 10; i++) { const j = await fetch(src, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: m, params: p }) }).then((r) => r.json()).catch(() => ({ error: 1 })); if (!j.error) return j.result; await new Promise((r) => setTimeout(r, 1500 * (i + 1))); } throw new Error(m); };
   let before, sigs = [];
   for (;;) { const s = await rpc("getSignaturesForAddress", [position, { limit: 1000, ...(before ? { before } : {}) }]); sigs.push(...s); if (s.length < 1000) break; before = s.at(-1).signature; }
-  for (const s of sigs.reverse()) if (!s.err) txs.push(await rpc("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]));
+  for (const s of sigs.reverse()) if (!s.err) txs.push(await rpc("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]));
 } else {
   const t0 = Date.parse(fromIso) / 1000, t1 = Date.parse(toIso) / 1000;
   const hourOf = (f) => { const h = f.split(".")[1]; return Date.parse(`${h.slice(0, 4)}-${h.slice(4, 6)}-${h.slice(6, 8)}T${h.slice(8, 10)}:00:00Z`) / 1000; };
