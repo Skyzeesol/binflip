@@ -185,7 +185,7 @@ async function poolLoop() {
           } catch {}
         });
       }
-      if (list.length) { write("pool", { t: t0, slot, pools: snap }); stats.poolSnaps++; }
+      if (list.length) { write("pool", { t: t0, tEnd: Date.now(), slot, pools: snap }); stats.poolSnaps++; }
     } catch (e) { stats.errors++; log("pool", e.message); }
     await sleep(Math.max(0, POOL_MS - (Date.now() - t0)));
   }
@@ -220,10 +220,12 @@ async function universeLoop() {
         }
       }
       if (out.length) {
-        write("universe", { t: t0, pools: out });
+        write("universe", { t: t0, tEnd: Date.now(), pools: out }); // t = round start, tEnd = last page received
         stats.universe++;
         try {
-          write("dex", { t: Date.now(), kind: "universe", pairs: await dexPairs(out.map((p) => p.a)) });
+          const td = Date.now();
+          const pairs = await dexPairs(out.map((p) => p.a));
+          write("dex", { t: td, tEnd: Date.now(), kind: "universe", pairs }); // t = request start, tEnd = response
           stats.dex++;
         } catch (err) { stats.errors++; log("dex universe", err.message); }
       }
@@ -237,7 +239,7 @@ async function dexTrackedLoop() {
     const t0 = Date.now();
     const list = [...pools.keys()];
     if (list.length) {
-      try { write("dex", { t: t0, kind: "tracked", pairs: await dexPairs(list) }); stats.dex++; }
+      try { const pairs = await dexPairs(list); write("dex", { t: t0, tEnd: Date.now(), kind: "tracked", pairs }); stats.dex++; }
       catch (err) { stats.errors++; log("dex tracked", err.message); }
     }
     await sleep(Math.max(0, DEX_TRACKED_MS - (Date.now() - t0)));

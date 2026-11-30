@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
-import { latestBefore, thresholdCost, combinedCost, thresholdTable, toCsv, WSOL } from "./opens_table.mjs";
+import { latestBefore, thresholdCost, combinedCost, thresholdTable, toCsv, fullScout, verdict, WSOL } from "./opens_table.mjs";
+import { rankUniverse } from "../../apps/mm/dist/scout.js";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 
@@ -55,7 +56,10 @@ test("end to end on a real İlginç open: only pre-open data is used; a later sn
     { t: T - 50_000, kind: "universe", pairs: [{ a: POOL, v: { m5: 10, h1: 300 }, tx: { m5: { buys: 7, sells: 3 } }, pc: { m5: -1.5 }, liq: 4900, mc: 1e6 }] },
     { t: T + 40_000, kind: "universe", pairs: [{ a: POOL, v: { m5: 99999 } }] },
   ]);
-  gz("pool.2026112600.jsonl.gz", [{ t: T - 4000, pools: { [POOL]: [-571, 12345, -571, 0] } }]);
+  gz("pool.2026112600.jsonl.gz", [
+    { t: T - 4000, slot: tx.slot - 10, pools: { [POOL]: [-570, 12345, -571, 0] } },
+    { t: T - 1000, slot: tx.slot, pools: { [POOL]: [-560, 99, -571, 0] } }, // same slot as the open: NOT before it
+  ]);
   execFileSync(process.execPath, [path.join(here, "opens_table.mjs"), dir, out], { stdio: "pipe" });
   const [hdr, row] = fs.readFileSync(path.join(out, "opens.csv"), "utf8").trim().split("\n").map((l) => l.split(","));
   const r = Object.fromEntries(hdr.map((h, i) => [h, row[i]]));
@@ -68,15 +72,65 @@ test("end to end on a real İlginç open: only pre-open data is used; a later sn
   assert.equal(r["dexVol_m5"], "10"); // not 99999
   assert.equal(r["dexBuys_m5"], "7");
   assert.equal(r.volatilityAccumulator, "12345");
+  assert.equal(r.activeBinPreOpen, "-570"); // observed before the open (by slot)
+  assert.equal(r.activeBinTx, "-571"); // read from the open itself
+  assert.equal(r.snapshotTime, "kesin"); // started 60 s before the open
+  assert.equal(r.dexTime, "belirsiz"); // the DexScreener request started 50 s before, no end time recorded
+  assert.equal(r.mintY, WSOL);
+  assert.equal(r.scoutV0, "gecer");
   assert.equal(r.lotSol, "1");
-  assert.equal(r.activeBin, "-571");
   assert.equal(r.timeIstanbul.length, 19);
   const cov = JSON.parse(fs.readFileSync(path.join(out, "coverage.json"), "utf8"));
   assert.equal(cov.opensTotal, 1);
   assert.equal(cov.opensMatched, 1);
-  assert.equal(cov.medianOthersPerOpen, 3); // O1..O3; the USDC pool and the chosen one are not "others"
-  // scout v0 combined: the chosen pool passes; O1 (tvl, volume), O3 (age, volume 2000) fail, O2 passes
-  const c = cov.scoutV0.combined;
+  assert.equal(cov.views.A_all.medianOthers, 3); // O1..O3; the USDC pool and the chosen one are not "others"
+  // three thresholds together: the chosen pool passes; O1 (tvl, volume), O3 (age, volume 2000) fail, O2 passes
+  const c = cov.scout.A_all.three_together;
   assert.equal(c.train.missed + c.test.missed, 0);
   assert.equal(c.train.removed + c.test.removed, 2);
+});
+
+test("a snapshot whose last page arrived AFTER the open is not known at the open; a round started < 60 s before without an end time is 'belirsiz'", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opens2-"));
+  const out = path.join(dir, "out");
+  const tx = JSON.parse(fs.readFileSync(path.join(here, "test/fixtures/ilginc_open_tx.json"), "utf8"));
+  const T = tx.blockTime * 1000;
+  const POOL = "8W4qk5sGUpMkj76trXzhExtrjkkrUVWygcMkKWWZyHdj";
+  const gz = (name, objs) => fs.writeFileSync(path.join(dir, name), Buffer.concat(objs.map((o) => zlib.gzipSync(JSON.stringify(o) + "\n"))));
+  const pool = (tvl) => ({ a: POOL, n: "P-SOL", y: WSOL, bs: 100, tvl, c: T - 9e6, v: { "30m": 5000 }, ftr: { "30m": 0.5 } });
+  gz("tx.2026112600.jsonl.gz", [tx]);
+  gz("universe.2026112600.jsonl.gz", [
+    { t: T - 200_000, tEnd: T - 190_000, pools: [pool(1111)] }, // known 190 s before
+    { t: T - 20_000, tEnd: T + 5_000, pools: [pool(2222)] }, // started before, finished AFTER the open
+  ]);
+  execFileSync(process.execPath, [path.join(here, "opens_table.mjs"), dir, out], { stdio: "pipe" });
+  const [hdr, row] = fs.readFileSync(path.join(out, "opens.csv"), "utf8").trim().split("\n").map((l) => l.split(","));
+  const r = Object.fromEntries(hdr.map((h, i) => [h, row[i]]));
+  assert.equal(r.tvl, "1111");
+  assert.equal(r.snapshotTime, "kesin");
+  // without end times: a round that started 20 s before the open is used but flagged
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "opens3-"));
+  fs.copyFileSync(path.join(dir, "tx.2026112600.jsonl.gz"), path.join(dir2, "tx.2026112600.jsonl.gz"));
+  fs.writeFileSync(path.join(dir2, "universe.2026112600.jsonl.gz"), zlib.gzipSync(JSON.stringify({ t: T - 20_000, pools: [pool(3333)] }) + "\n"));
+  execFileSync(process.execPath, [path.join(here, "opens_table.mjs"), dir2, path.join(dir2, "out")], { stdio: "pipe" });
+  const [h2, r2] = fs.readFileSync(path.join(dir2, "out", "opens.csv"), "utf8").trim().split("\n").map((l) => l.split(","));
+  const q = Object.fromEntries(h2.map((h, i) => [h, r2[i]]));
+  assert.equal(q.tvl, "3333");
+  assert.equal(q.snapshotTime, "belirsiz");
+  const cov = JSON.parse(fs.readFileSync(path.join(dir2, "out", "coverage.json"), "utf8"));
+  assert.equal(cov.views.A_certain.opens, 0);
+});
+
+test("full Scout v0: a rule failed for lack of data is told apart from a value below the rule", () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const base = { y: WSOL, bs: 100, tvl: 50_000, c: now - 48 * 3.6e6, v: { "30m": 20_000 }, ftr: { "30m": 0.1 } };
+  const ok = fullScout(rankUniverse, { a: "C", ...base }, [{ a: "O1", ...base, tvl: 10 }, { a: "O2", ...base }], now);
+  assert.deepEqual({ pass: ok.pass, othersN: ok.othersN, othersRemoved: ok.othersRemoved }, { pass: true, othersN: 2, othersRemoved: 1 });
+  const missing = fullScout(rankUniverse, { a: "C", ...base, v: {} }, [], now);
+  assert.deepEqual({ pass: missing.pass, missingOnly: missing.missingOnly, reasons: missing.reasons }, { pass: false, missingOnly: true, reasons: ["volume_low"] });
+  const below = fullScout(rankUniverse, { a: "C", ...base, v: { "30m": 10 } }, [], now);
+  assert.equal(below.missingOnly, false);
+  assert.equal(verdict(30, 3, 0), "tutarli");
+  assert.equal(verdict(30, 20, 0), "fazla_eliyor");
+  assert.equal(verdict(10, 0, 0), "veri_yetersiz");
 });

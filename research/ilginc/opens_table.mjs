@@ -78,6 +78,14 @@ export function combinedCost(rows, rule, period) {
   return { n, missed, missedPct: n ? +((100 * missed) / n).toFixed(1) : null, others, removed, removedPct: others ? +((100 * removed) / others).toFixed(1) : null };
 }
 
+/** Verdict for a train-fixed threshold checked on the test period. */
+export function verdict(testKnown, missedPct, missingPct, minKnown = 20) {
+  if (testKnown < minKnown || missingPct > 30) return "veri_yetersiz";
+  if (missedPct <= 5) return "tutarli";
+  if (missedPct > 10) return "fazla_eliyor";
+  return "sinirda";
+}
+
 /** The minimum-condition table (one line per feature). */
 export function thresholdTable(rows, features) {
   const out = [];
@@ -95,7 +103,10 @@ export function thresholdTable(rows, features) {
       const tr = thresholdCost(rows, k, thr, "train"), te = thresholdCost(rows, k, thr, "test");
       Object.assign(line, {
         [`${name}_trainMissed`]: tr.missed, [`${name}_trainRemovedPct`]: tr.removedPct,
-        [`${name}_testMissed`]: te.missed, [`${name}_testKnown`]: te.known, [`${name}_testMissedPct`]: te.missedPct, [`${name}_testRemoved`]: te.removed, [`${name}_testOthersKnown`]: te.othersKnown, [`${name}_testRemovedPct`]: te.removedPct,
+        [`${name}_testMissed`]: te.missed, [`${name}_testKnown`]: te.known, [`${name}_testMissedPct`]: te.missedPct,
+        [`${name}_testMissingData`]: te.n - te.known, // opens with no value: not counted as misses
+        [`${name}_testRemoved`]: te.removed, [`${name}_testOthersKnown`]: te.othersKnown, [`${name}_testRemovedPct`]: te.removedPct,
+        [`${name}_verdict`]: verdict(te.known, te.missedPct ?? 100, line.missingPct ?? 100),
       });
     }
     out.push(line);
@@ -115,14 +126,31 @@ export function toCsv(rows, cols) {
 export const istanbul = (ms) => new Date(ms).toLocaleString("sv-SE", { timeZone: "Europe/Istanbul" });
 
 // ── main ───────────────────────────────────────────────────────────────────────
+/** A snapshot read whose completion time is not recorded counts as known at its start only when
+ * it started at least this long before the open (the old recorder wrote the round's START time). */
+export const UNCERTAIN_MS = 60_000;
+const REASON_FIELD = { tvl_low: (p) => p.tvl, tvl_high: (p) => p.tvl, volume_low: (p) => p.v?.["30m"], no_fee_rate: (p) => p.ftr?.["30m"], too_new: (p) => p.c };
+
+/** Full Scout v0 eligibility of the chosen pool among the others, at the open's time. Reasons split
+ * into "below/above the rule" and "no data" (a missing value fails the rule in the scout). */
+export function fullScout(rankUniverse, chosenRaw, othersRaw, nowMs) {
+  const c = rankUniverse([chosenRaw, ...othersRaw], nowMs, { held: new Set(), lastExitMs: new Map() });
+  const me = c.find((x) => x.pool === chosenRaw.a);
+  const missing = me.reasons.filter((r) => REASON_FIELD[r] && REASON_FIELD[r](chosenRaw) === undefined);
+  const others = c.filter((x) => x.pool !== chosenRaw.a);
+  return { pass: me.eligible, reasons: me.reasons, missingOnly: !me.eligible && missing.length === me.reasons.length, othersN: others.length, othersRemoved: others.filter((x) => !x.eligible).length };
+}
+
 async function main() {
   const [dir, outDir, splitArg] = process.argv.slice(2);
   if (!dir || !outDir) { console.error("usage: node opens_table.mjs <recorder dir> <out dir> [splitISO]"); process.exit(2); }
   const { decodeMeteoraTx } = await import("../../packages/core/dist/meteora/decode.js");
   const { leaderEvents } = await import("../../apps/mm/dist/leaderEvents.js");
+  const { rankUniverse, SCOUT_RULES_V0 } = await import("../../apps/mm/dist/scout.js");
   const LEADER = process.env.LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU";
   fs.mkdirSync(outDir, { recursive: true });
   const shards = (kind) => fs.readdirSync(dir).filter((f) => f.startsWith(kind + ".") && f.endsWith(".jsonl.gz")).sort();
+  const head40 = (line, key) => { const m = new RegExp(`"${key}":(\\d+)`).exec(line.slice(0, 80)); return m ? Number(m[1]) : undefined; };
 
   // 1) opens
   const opens = [];
@@ -142,137 +170,194 @@ async function main() {
   opens.sort((a, b) => a.t - b.t);
   const neededPools = new Set(opens.map((o) => o.pool));
 
-  // 2) universe snapshots: keep only the pools' features (SOL-Y pools, for the "others"), compactly
-  // pass 1: snapshot times only; pass 2: keep in full only the snapshots some open uses (memory)
+  // 2) universe snapshots. Known time = tEnd (last page received) when recorded, else the round's start.
+  //    Pass 1 reads times only; pass 2 keeps in full only the snapshots some open uses.
   const snaps = [];
-  const tOf = (line) => { const m = /"t":(\d+)/.exec(line.slice(0, 40)); return m ? Number(m[1]) : JSON.parse(line).t; };
-  for (const f of shards("universe")) for await (const line of gzLines(path.join(dir, f))) { try { snaps.push({ t: tOf(line), byPool: null }); } catch {} }
-  snaps.sort((a, b) => a.t - b.t);
-  const used = new Set(opens.map((o) => latestBefore(snaps, o.t)?.t).filter((x) => x !== undefined));
-  const snapByT = new Map(snaps.map((s) => [s.t, s]));
   for (const f of shards("universe")) for await (const line of gzLines(path.join(dir, f))) {
-    let t; try { t = tOf(line); } catch { continue; }
-    if (!used.has(t)) continue;
+    try { const t0 = head40(line, "t") ?? JSON.parse(line).t; const tEnd = head40(line, "tEnd"); snaps.push({ t: tEnd ?? t0, start: t0, tEnd, byPool: null }); } catch {}
+  }
+  snaps.sort((a, b) => a.t - b.t);
+  const used = new Set(opens.map((o) => latestBefore(snaps, o.t)?.start).filter((x) => x !== undefined));
+  const snapByStart = new Map(snaps.map((s) => [s.start, s]));
+  for (const f of shards("universe")) for await (const line of gzLines(path.join(dir, f))) {
+    let t0; try { t0 = head40(line, "t") ?? JSON.parse(line).t; } catch { continue; }
+    if (!used.has(t0)) continue;
     try {
       const j = JSON.parse(line);
       const byPool = new Map();
-      for (const p of j.pools ?? []) if (p.y === WSOL || neededPools.has(p.a)) byPool.set(p.a, { n: p.n, y: p.y, f: meteoraFeatures(p, j.t) });
-      snapByT.get(t).byPool = byPool;
+      for (const p of j.pools ?? []) if (p.y === WSOL || neededPools.has(p.a)) {
+        byPool.set(p.a, {
+          n: p.n, x: p.x, y: p.y, px: p.px, lp: p.lp, tg: Array.isArray(p.tg) ? p.tg.join("|") : p.tg, sort: p.s,
+          f: meteoraFeatures(p, j.t), raw: { a: p.a, n: p.n, x: p.x, y: p.y, bs: p.bs, tvl: p.tvl, c: p.c, v: p.v, f: p.f, ftr: p.ftr, mc: p.mc },
+        });
+      }
+      snapByStart.get(t0).byPool = byPool;
     } catch {}
   }
 
-  // 3) DexScreener universe records: only those taken between a used snapshot and its open
-  const windows = opens.map((o) => [latestBefore(snaps, o.t)?.t, o.t]).filter(([a]) => a !== undefined);
+  // 3) DexScreener universe records taken between a used snapshot's start and its open
+  const windows = opens.map((o) => [latestBefore(snaps, o.t)?.start, o.t]).filter(([a]) => a !== undefined);
   const inWindow = (t) => windows.some(([a, b]) => t >= a && t <= b);
   const dex = [];
   for (const f of shards("dex")) for await (const line of gzLines(path.join(dir, f))) {
     try {
       if (!line.includes('"kind":"universe"')) continue;
-      const t = tOf(line);
-      if (!inWindow(t)) continue;
+      const t = head40(line, "t");
+      if (t === undefined || !inWindow(t)) continue;
       const j = JSON.parse(line);
-      dex.push({ t: j.t, kind: j.kind, pairs: j.pairs });
+      dex.push({ t: j.t, tEnd: j.tEnd, pairs: j.pairs });
     } catch {}
   }
   dex.sort((a, b) => a.t - b.t);
-  const dexUsed = new Set();
-  const vol = new Map(); // pool → [{t, va}]
+  // pool samples (tracked pools only): the slot tells for sure whether a sample is before the open
+  const poolSamples = new Map(); // pool → [{t, slot, active, va}]
   for (const f of shards("pool")) for await (const line of gzLines(path.join(dir, f))) {
     try {
       const j = JSON.parse(line);
-      for (const [a, arr] of Object.entries(j.pools ?? {})) if (neededPools.has(a)) { if (!vol.has(a)) vol.set(a, []); vol.get(a).push({ t: j.t, active: arr[0], va: arr[1] }); }
+      for (const [a, arr] of Object.entries(j.pools ?? {})) if (neededPools.has(a)) { if (!poolSamples.has(a)) poolSamples.set(a, []); poolSamples.get(a).push({ t: j.t, slot: j.slot, active: arr[0], va: arr[1] }); }
     } catch {}
   }
-  for (const v of vol.values()) v.sort((a, b) => a.t - b.t);
+  for (const v of poolSamples.values()) v.sort((a, b) => a.slot - b.slot);
 
   // 4) one row per open
   const csvRows = [], analysis = [];
   const featureKeys = new Set();
   let matched = 0, noSnap = 0, notInSnap = 0;
-  const split = splitArg ? Date.parse(splitArg) : null;
+  const inScoutBs = (bs) => SCOUT_RULES_V0.binSteps.includes(bs);
   for (const o of opens) {
     const s = latestBefore(snaps, o.t);
-    const row = { signature: o.sig, slot: o.slot, timeIstanbul: istanbul(o.t), timeUtc: new Date(o.t).toISOString(), pool: o.pool, position: o.position, side: o.side, lotSol: o.lotSol, amountX: o.amountX, lowerBin: o.lower, width: o.width, activeBin: o.activeBin };
+    const row = { signature: o.sig, slot: o.slot, timeIstanbul: istanbul(o.t), timeUtc: new Date(o.t).toISOString(), pool: o.pool, position: o.position, side: o.side, lotSol: o.lotSol, amountX: o.amountX, lowerBin: o.lower, width: o.width, activeBinTx: o.activeBin };
+    // active bin and volatility observed BEFORE the open (by slot), tracked pools only
+    const ps = (poolSamples.get(o.pool) ?? []).filter((x) => x.slot < o.slot).at(-1);
+    if (ps && o.t - ps.t <= MAX_AGE_MS) { row.activeBinPreOpen = ps.active; row.volatilityAccumulator = ps.va; row.poolSampleSlot = ps.slot; row.poolSampleAgeSec = Math.round((o.t - ps.t) / 1000); }
     const p = s?.byPool?.get(o.pool);
+    if (s) {
+      row.snapshotStartUtc = new Date(s.start).toISOString();
+      row.snapshotEndUtc = s.tEnd ? new Date(s.tEnd).toISOString() : undefined;
+      row.snapshotAgeSec = Math.round((o.t - s.t) / 1000);
+      row.snapshotTime = s.tEnd !== undefined || o.t - s.start >= UNCERTAIN_MS ? "kesin" : "belirsiz";
+    }
     if (!s) { noSnap++; row.snapshotStatus = "no_snapshot_within_5min"; }
-    else if (!p) { notInSnap++; row.snapshotStatus = "pool_not_in_snapshot"; row.snapshotTimeUtc = new Date(s.t).toISOString(); row.snapshotAgeSec = Math.round((o.t - s.t) / 1000); }
+    else if (!p) { notInSnap++; row.snapshotStatus = "pool_not_in_snapshot"; }
     else {
       matched++;
       row.snapshotStatus = "matched";
-      row.snapshotTimeUtc = new Date(s.t).toISOString();
-      row.snapshotAgeSec = Math.round((o.t - s.t) / 1000);
-      row.pair = p.n;
-      Object.assign(row, p.f);
-      // the DexScreener universe record that belongs to this snapshot (taken right after it, still before the open)
-      const d = dex.filter((x) => x.kind === "universe" && x.t >= s.t && x.t <= o.t).at(-1) ?? null;
+      Object.assign(row, { pair: p.n, mintX: p.x, mintY: p.y, priceBeforeOpen: p.px, launchpad: p.lp, tags: p.tg, meteoraList: p.sort }, p.f);
+      // the DexScreener universe record of this snapshot, known before the open
+      const d = dex.filter((x) => x.t >= s.start && (x.tEnd ?? x.t) <= o.t).at(-1) ?? null;
       let dexAll = null;
       if (d) {
-        dexUsed.add(d.t);
         dexAll = new Map((d.pairs ?? []).map((q) => [q.a, q]));
         const dp = dexAll.get(o.pool);
-        if (dp) { row.dexTimeUtc = new Date(d.t).toISOString(); row.dexAgeSec = Math.round((o.t - d.t) / 1000); Object.assign(row, dexFeatures(dp)); }
+        if (dp) {
+          row.dexStartUtc = new Date(d.t).toISOString();
+          row.dexAgeSec = Math.round((o.t - (d.tEnd ?? d.t)) / 1000);
+          row.dexTime = d.tEnd !== undefined || o.t - d.t >= UNCERTAIN_MS ? "kesin" : "belirsiz";
+          row.dexPriceUsd = dp.px;
+          row.dexPairCreated = dp.created ? new Date(dp.created).toISOString() : undefined;
+          Object.assign(row, dexFeatures(dp));
+        }
       }
-      const vs = vol.get(o.pool) ? latestBefore(vol.get(o.pool), o.t) : null;
-      if (vs) { row.volatilityAccumulator = vs.va; row.volatilityAgeSec = Math.round((o.t - vs.t) / 1000); }
-      // the pools he did NOT pick in the same snapshot: SOL-Y, not the chosen one
-      const others = [];
+      const others = [], othersScout = [], othersRaw = [];
       for (const [a, q] of s.byPool) {
         if (a === o.pool || q.y !== WSOL) continue;
-        others.push({ ...q.f, ...(dexAll ? dexFeatures(dexAll.get(a)) : {}) });
+        const f = { ...q.f, ...(dexAll ? dexFeatures(dexAll.get(a)) : {}) };
+        others.push(f);
+        if (inScoutBs(q.raw.bs)) othersScout.push(f);
+        othersRaw.push(q.raw);
       }
       const chosen = { ...p.f, ...dexFeatures(dexAll?.get(o.pool)), volatilityAccumulator: row.volatilityAccumulator };
       for (const k of Object.keys(chosen)) featureKeys.add(k);
-      analysis.push({ t: o.t, chosen, others, solY: p.y === WSOL });
+      const fs0 = fullScout(rankUniverse, p.raw, othersRaw, o.t);
+      row.scoutV0 = fs0.pass ? "gecer" : fs0.missingOnly ? "eksik_veri" : "elenir";
+      row.scoutV0Reasons = fs0.reasons.join("|");
+      analysis.push({ t: o.t, chosen, others, othersScout, solY: p.y === WSOL, bsInScout: inScoutBs(p.raw.bs), certain: row.snapshotTime === "kesin", scout: fs0 });
     }
     csvRows.push(row);
   }
-  const splitT = split ?? (analysis.length ? analysis[Math.floor(analysis.length / 2)].t : 0);
+  const splitT = splitArg ? Date.parse(splitArg) : analysis.length ? analysis[Math.floor(analysis.length / 2)].t : 0;
   for (const a of analysis) a.period = a.t < splitT ? "train" : "test";
 
   // CSV columns: fixed head, then every feature seen (windows as their own columns)
-  const head = ["signature", "slot", "timeIstanbul", "timeUtc", "pool", "pair", "position", "side", "lotSol", "amountX", "binStep", "activeBin", "lowerBin", "width", "snapshotStatus", "snapshotTimeUtc", "snapshotAgeSec", "dexTimeUtc", "dexAgeSec", "volatilityAccumulator", "volatilityAgeSec"];
+  const head = ["signature", "slot", "timeIstanbul", "timeUtc", "pool", "pair", "mintX", "mintY", "position", "side", "lotSol", "amountX", "binStep", "activeBinTx", "activeBinPreOpen", "lowerBin", "width",
+    "snapshotStatus", "snapshotTime", "snapshotStartUtc", "snapshotEndUtc", "snapshotAgeSec", "dexTime", "dexStartUtc", "dexAgeSec", "poolSampleSlot", "poolSampleAgeSec", "volatilityAccumulator",
+    "priceBeforeOpen", "dexPriceUsd", "launchpad", "tags", "meteoraList", "dexPairCreated", "scoutV0", "scoutV0Reasons"];
   const rest = [...new Set(csvRows.flatMap((r) => Object.keys(r)))].filter((k) => !head.includes(k)).sort();
-  fs.writeFileSync(path.join(outDir, "opens.csv"), toCsv(csvRows, [...head, ...rest]));
+  const cols = [...head, ...rest];
+  fs.writeFileSync(path.join(outDir, "opens.csv"), toCsv(csvRows, cols));
+  // the five most complete rows, as examples
+  const filled = (r) => cols.filter((c) => r[c] !== undefined && r[c] !== null && r[c] !== "").length;
+  fs.writeFileSync(path.join(outDir, "samples.csv"), toCsv([...csvRows].sort((a, b) => filled(b) - filled(a)).slice(0, 5), cols));
 
-  // threshold table: only SOL-Y opens (the scout's universe); binStep is a set rule, not a minimum
+  // threshold tables: A = every recorded SOL-Y pool; B = what the scout can evaluate (bin step in its set:
+  // the structural rule; the threshold being measured is never applied beforehand); A on time-certain opens only
   const solRows = analysis.filter((a) => a.solY);
+  const views = {
+    A_all: solRows,
+    A_certain: solRows.filter((a) => a.certain),
+    B_scoutUniverse: solRows.filter((a) => a.bsInScout).map((a) => ({ ...a, others: a.othersScout })),
+  };
   const feats = [...featureKeys].filter((k) => k !== "binStep").sort();
-  const table = thresholdTable(solRows, feats);
   const tcols = ["feature", "opens", "known", "missingPct", "min", "p05", "median", "trainN", "trainMin", "trainP05",
-    "trainMin_testMissed", "trainMin_testKnown", "trainMin_testMissedPct", "trainMin_testRemoved", "trainMin_testOthersKnown", "trainMin_testRemovedPct",
-    "trainP05_testMissed", "trainP05_testKnown", "trainP05_testMissedPct", "trainP05_testRemoved", "trainP05_testOthersKnown", "trainP05_testRemovedPct",
-    "trainMin_trainMissed", "trainMin_trainRemovedPct", "trainP05_trainMissed", "trainP05_trainRemovedPct"];
-  fs.writeFileSync(path.join(outDir, "thresholds.csv"), toCsv(table, tcols));
+    ...["trainMin", "trainP05"].flatMap((n) => [`${n}_verdict`, `${n}_testMissed`, `${n}_testKnown`, `${n}_testMissedPct`, `${n}_testMissingData`, `${n}_testRemoved`, `${n}_testOthersKnown`, `${n}_testRemovedPct`, `${n}_trainMissed`, `${n}_trainRemovedPct`])];
+  const tables = {};
+  for (const [name, rows] of Object.entries(views)) {
+    tables[name] = thresholdTable(rows, feats);
+    fs.writeFileSync(path.join(outDir, `thresholds_${name}.csv`), toCsv(tables[name], tcols));
+  }
 
-  // Scout v0 thresholds: one by one and together, both periods
-  const scout = {};
-  for (const [k, thr] of Object.entries(SCOUT_V0)) scout[`${k}>=${thr}`] = { train: thresholdCost(solRows, k, thr, "train"), test: thresholdCost(solRows, k, thr, "test") };
-  scout.combined = { train: combinedCost(solRows, SCOUT_V0, "train"), test: combinedCost(solRows, SCOUT_V0, "test") };
+  // Scout v0's three numeric thresholds one by one and together, and its full rules, per view
+  const scoutTables = {};
+  for (const [name, rows] of Object.entries(views)) {
+    const t = {};
+    for (const [k, thr] of Object.entries(SCOUT_V0)) t[`${k}>=${thr}`] = { train: thresholdCost(rows, k, thr, "train"), test: thresholdCost(rows, k, thr, "test") };
+    t.three_together = { train: combinedCost(rows, SCOUT_V0, "train"), test: combinedCost(rows, SCOUT_V0, "test") };
+    const full = (per) => {
+      const r = rows.filter((x) => x.period === per);
+      const o = r.reduce((m, x) => ((m.others += x.scout.othersN), (m.removed += x.scout.othersRemoved), m), { others: 0, removed: 0 });
+      return { n: r.length, pass: r.filter((x) => x.scout.pass).length, failedBelowRule: r.filter((x) => !x.scout.pass && !x.scout.missingOnly).length, failedMissingData: r.filter((x) => x.scout.missingOnly).length, othersRemovedPct: o.others ? +((100 * o.removed) / o.others).toFixed(1) : null };
+    };
+    t.full_scout_v0 = { train: full("train"), test: full("test") };
+    scoutTables[name] = t;
+  }
 
   const first = (kind) => shards(kind)[0], last = (kind) => shards(kind).at(-1);
   const coverage = {
-    recorderDir: dir, generatedAt: new Date().toISOString(),
+    recorderDir: dir, generatedAt: new Date().toISOString(), uncertainBelowSec: UNCERTAIN_MS / 1000,
     opensTotal: opens.length, opensMatched: matched, opensNoSnapshotWithin5min: noSnap, opensPoolNotInSnapshot: notInSnap,
+    opensMatchedTimeCertain: analysis.filter((a) => a.certain).length, opensMatchedTimeUncertain: analysis.filter((a) => !a.certain).length,
+    opensWithDex: csvRows.filter((r) => r.dexTime).length, opensWithPreOpenActiveBin: csvRows.filter((r) => r.activeBinPreOpen !== undefined).length,
     opensBySide: Object.fromEntries(Object.entries(opens.reduce((m, o) => ((m[o.side] = (m[o.side] ?? 0) + 1), m), {}))),
-    matchedSolY: solRows.length, train: solRows.filter((r) => r.period === "train").length, test: solRows.filter((r) => r.period === "test").length,
+    views: Object.fromEntries(Object.entries(views).map(([k, v]) => [k, { opens: v.length, train: v.filter((r) => r.period === "train").length, test: v.filter((r) => r.period === "test").length, medianOthers: v.length ? v.map((r) => r.others.length).sort((a, b) => a - b)[Math.floor(v.length / 2)] : null }])),
+    matchedOutsideScoutBinSteps: solRows.filter((a) => !a.bsInScout).length,
     split: new Date(splitT).toISOString(),
     firstOpen: opens[0] ? new Date(opens[0].t).toISOString() : null, lastOpen: opens.at(-1) ? new Date(opens.at(-1).t).toISOString() : null,
     shards: Object.fromEntries(["tx", "universe", "dex", "pool"].map((k) => [k, { files: shards(k).length, first: first(k) ?? null, last: last(k) ?? null }])),
-    universeSnapshots: snaps.length, dexRecords: dex.length,
-    medianOthersPerOpen: solRows.length ? solRows.map((r) => r.others.length).sort((a, b) => a - b)[Math.floor(solRows.length / 2)] : null,
-    scoutV0: scout,
+    universeSnapshots: snaps.length, universeSnapshotsWithEndTime: snaps.filter((s) => s.tEnd !== undefined).length, dexRecords: dex.length,
+    scout: scoutTables,
   };
   fs.writeFileSync(path.join(outDir, "coverage.json"), JSON.stringify(coverage, null, 1));
 
+  const pc = (a, b) => (b ? `${a}/${b} (%${((100 * a) / b).toFixed(1)})` : "-");
   const md = [];
   md.push(`# İlginç açılışları — karar anı verisi (${new Date().toISOString().slice(0, 16)}Z)`, "");
-  md.push(`- Toplam açılış: **${opens.length}** (${Object.entries(coverage.opensBySide).map(([k, v]) => `${k} ${v}`).join(", ")})`);
-  md.push(`- Açılış öncesi görüntüyle eşleşen: **${matched}**`);
-  md.push(`- Görüntüsü eksik: **${noSnap + notInSnap}** (5 dk içinde görüntü yok: ${noSnap}; görüntüde havuz yok: ${notInSnap})`);
-  md.push(`- Eşik analizi (SOL = Y, eşleşen): ${solRows.length} açılış, eğitim ${coverage.train} / test ${coverage.test}, ayrım ${coverage.split}`);
-  md.push(`- Kayıt aralığı: açılışlar ${coverage.firstOpen} → ${coverage.lastOpen}; universe görüntüsü ${snaps.length}`, "");
-  md.push("## Scout v0 eşikleri", "", "| Eşik | Eğitim: kaçırılan | Eğitim: elenen diğer | Test: kaçırılan | Test: elenen diğer |", "|---|---|---|---|---|");
-  for (const [k, v] of Object.entries(scout)) md.push(`| ${k} | ${v.train.missed}/${v.train.known ?? v.train.n} (%${v.train.missedPct}) | %${v.train.removedPct} | ${v.test.missed}/${v.test.known ?? v.test.n} (%${v.test.missedPct}) | %${v.test.removedPct} |`);
+  md.push(`- Toplam açılış: **${opens.length}**`);
+  md.push(`- Açılış öncesi görüntüyle eşleşen: **${matched}** (zamanı kesin ${coverage.opensMatchedTimeCertain}, belirsiz ${coverage.opensMatchedTimeUncertain}; belirsiz = görüntü açılıştan ${UNCERTAIN_MS / 1000} sn'den kısa önce başlamış ve bitiş zamanı kayıtlı değil)`);
+  md.push(`- Görüntüsü eksik: **${noSnap + notInSnap}** (önceki 5 dakikada görüntü yok: ${noSnap}; görüntü var, havuz içinde yok: ${notInSnap})`);
+  md.push(`- DexScreener verisi: ${coverage.opensWithDex} açılış; açılış öncesi aktif bin (slot ile): ${coverage.opensWithPreOpenActiveBin} açılış`);
+  md.push(`- Ayrım ${coverage.split}. Evrenler: ${Object.entries(coverage.views).map(([k, v]) => `${k} ${v.opens} açılış (eğitim ${v.train} / test ${v.test}, medyan diğer havuz ${v.medianOthers})`).join("; ")}`, "");
+  for (const [name, t] of Object.entries(scoutTables)) {
+    md.push(`## Scout v0 — ${name}`, "", "| Eşik | Eğitim: kaçırılan | Test: kaçırılan | Test: veri eksik | Test: elenen diğer |", "|---|---|---|---|---|");
+    for (const [k, v] of Object.entries(t)) {
+      if (k === "full_scout_v0") md.push(`| tam Scout v0 kuralları | ${pc(v.train.failedBelowRule + v.train.failedMissingData, v.train.n)} | ${pc(v.test.failedBelowRule, v.test.n)} | ${v.test.failedMissingData} | %${v.test.othersRemovedPct} |`);
+      else md.push(`| ${k === "three_together" ? "üç eşik birlikte" : k} | ${pc(v.train.missed, v.train.known ?? v.train.n)} | ${pc(v.test.missed, v.test.known ?? v.test.n)} | ${(v.test.n - (v.test.known ?? v.test.n))} | %${v.test.removedPct} |`);
+    }
+    md.push("");
+  }
+  for (const name of Object.keys(tables)) {
+    const by = (vv) => tables[name].filter((l) => l.trainP05_verdict === vv).map((l) => l.feature).join(", ") || "-";
+    md.push(`## Eğitimin alt %5'i testte (${name})`, "", `- Tutarlı (testte kaçırılan ≤ %5): ${by("tutarli")}`, `- Sınırda (%5–10): ${by("sinirda")}`, `- Fazla eliyor (> %10): ${by("fazla_eliyor")}`, `- Veri yetersiz (testte < 20 gözlem ya da > %30 eksik): ${by("veri_yetersiz")}`, "");
+  }
   fs.writeFileSync(path.join(outDir, "SUMMARY.md"), md.join("\n") + "\n");
   console.log(md.join("\n"));
 }
