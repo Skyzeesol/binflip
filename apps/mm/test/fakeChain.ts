@@ -36,6 +36,9 @@ export class FakeChain {
   tokens = new Map<string, bigint>();
   accounts = new Map<string, { pool: string; lower: number; upper: number; x: bigint; y: bigint }>();
   simulateWithdrawCalls = 0;
+  /** Scripted answers of simulateWithdraw (a read of an older state), used before the account's real amounts. */
+  staleReads: Array<{ x: bigint; y: bigint }> = [];
+  lastAdds: Array<{ minDeltaId: number; maxDeltaId: number; x0: bigint; y0: bigint }> = [];
   sigs = new Map<string, SigRec>();
   /** Active bin per pool as the SDK sees it when building (tests may move it under us). */
   active = new Map<string, number>();
@@ -113,14 +116,19 @@ export class FakeChain {
       simulateWithdraw: async (_pool: string, position: string) => {
         await c.gate("simulateWithdraw");
         c.simulateWithdrawCalls++;
+        const stale = c.staleReads.shift();
+        if (stale) return stale;
         const a = c.accounts.get(position);
         return { x: a?.x ?? 0n, y: a?.y ?? 0n };
       },
-      rebalanceOne: async (p: { pool: string; position: string; adds: Array<{ minDeltaId: number; maxDeltaId: number }> }) => {
+      rebalanceOne: async (p: { pool: string; position: string; adds: Array<{ minDeltaId: number; maxDeltaId: number; x0: bigint; y0: bigint }> }) => {
         const act = c.active.get(p.pool) ?? 0; // the SDK builds against ITS active bin
+        c.lastAdds = p.adds;
+        const acct = c.accounts.get(p.position);
+        const withdrawnGross = { x: acct?.x ?? 0n, y: acct?.y ?? 0n }; // the SDK simulates the CURRENT state
         const lower = act + Math.min(...p.adds.map((a) => a.minDeltaId));
         const upper = act + Math.max(...p.adds.map((a) => a.maxDeltaId));
-        return { txs: [{ kind: "rebalance", position: p.position, lower, upper } as Tx], extraSigners: new Map(), position: p.position, activeId: act };
+        return { txs: [{ kind: "rebalance", position: p.position, lower, upper } as Tx], extraSigners: new Map(), position: p.position, activeId: act, withdrawnGross };
       },
       remove: async (p: { position: string }) => ({ txs: [{ kind: "close", position: p.position } as Tx], extraSigners: new Map(), position: p.position }),
       positionBins: async (_pool: string, position: string) => {

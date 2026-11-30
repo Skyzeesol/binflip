@@ -139,7 +139,7 @@ export class DlmmTxBuilder {
     claimFee: boolean;
     maxActiveBinSlippage: number;
     slippagePct: number;
-  }): Promise<BuiltTxs & { withdrawn: { x: bigint; y: bigint }; deposited: { x: bigint; y: bigint } }> {
+  }): Promise<BuiltTxs & { withdrawn: { x: bigint; y: bigint }; deposited: { x: bigint; y: bigint }; withdrawnGross: { x: bigint; y: bigint } }> {
     const d = await this.pool(p.pool);
     const posKey = new PublicKey(p.position);
     const pos = await d.getPosition(posKey);
@@ -162,6 +162,13 @@ export class DlmmTxBuilder {
       activeId: d.lbPair.activeId, // the add deltas are relative to THIS bin
       withdrawn: { x: BigInt(r.actualAmountXWithdrawn.toString()), y: BigInt(r.actualAmountYWithdrawn.toString()) },
       deposited: { x: BigInt(r.actualAmountXDeposited.toString()), y: BigInt(r.actualAmountYDeposited.toString()) },
+      // What the SDK's simulation of THIS transaction takes out of the position. The SDK nets it against
+      // the deposit (actualWithdrawn = w − d, or actualDeposited = d − w, the other one 0), so
+      // w = actualWithdrawn + amountDeposited − actualDeposited.
+      withdrawnGross: {
+        x: BigInt(r.actualAmountXWithdrawn.toString()) + BigInt(r.amountXDeposited.toString()) - BigInt(r.actualAmountXDeposited.toString()),
+        y: BigInt(r.actualAmountYWithdrawn.toString()) + BigInt(r.amountYDeposited.toString()) - BigInt(r.actualAmountYDeposited.toString()),
+      },
     };
   }
 

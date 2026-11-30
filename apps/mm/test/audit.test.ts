@@ -235,6 +235,53 @@ describe("B5 ranges and budget follow the chain", () => {
     expect((rec.distance as number) < 0).toBe(true);
   });
 
+  it("a read that saw the bin before the price crossed it: the amounts come from the SDK's simulation of the tx (pilot 30 Nov, 23:12)", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    const p0 = await openOne(c, m);
+    const acct = c.accounts.get(p0.position)!;
+    acct.x = 10_739_749_377n; acct.y = 0n; // all token now
+    c.staleReads.push({ x: 1_066_000_000n, y: 0n }); // the earlier read saw a tenth of it
+    const at = p0.range.lower - 3;
+    c.active.set("P", at);
+    m.mm.onTick("P", at);
+    await flush();
+    expect(c.broadcasts.map((b) => b.kind)).toEqual(["open", "rebalance"]);
+    const x0 = c.lastAdds[0]!.x0, px = Math.pow(1.01, at);
+    // deposits (almost) all the tokens: x0 is in SOL units at the bin price (x / Σ 1/price(d) * price(at))
+    expect(Number(x0) / (10_739_749_377 * 1.01 * px)).toBeGreaterThan(0.995);
+  });
+
+  it("a read that saw tokens where the SOL now is: the SOL side gets the SDK's SOL amount (pilot 30 Nov, 01:22)", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    const p0 = await openOne(c, m);
+    const acct = c.accounts.get(p0.position)!;
+    acct.x = 0n; acct.y = 7_541_251n;
+    c.staleReads.push({ x: 960_000_000n, y: 20_480n });
+    const at = p0.range.upper + 4; // escaped UP → SOL side
+    c.active.set("P", at);
+    m.mm.onTick("P", at);
+    await flush();
+    expect(c.broadcasts.map((b) => b.kind)).toEqual(["open", "rebalance"]);
+    expect(Number(c.lastAdds[0]!.y0)).toBeGreaterThan(7_541_251 * 0.995);
+    expect(c.lastAdds[0]!.x0).toBe(0n);
+  });
+
+  it("a position that is NOT one-sided at the SDK's bin is not moved (no half deposit); the next tick reads again", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    const p0 = await openOne(c, m);
+    const acct = c.accounts.get(p0.position)!;
+    acct.x = 5_000_000_000n; acct.y = 3_000_000_000n; // a large part of the value on each side (bin prices ~1 here)
+    const at = p0.range.lower - 3;
+    c.active.set("P", at);
+    m.mm.onTick("P", at);
+    await flush();
+    expect(c.broadcasts.map((b) => b.kind)).toEqual(["open"]);
+    expect(m.kinds()).toContain("rebalance_dropped:mixed_at_sdk_bin");
+  });
+
   it("restart re-reads every position's range from chain", async () => {
     const c = new FakeChain();
     const m = make(c);
