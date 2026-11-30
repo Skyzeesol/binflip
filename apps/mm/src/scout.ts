@@ -29,8 +29,10 @@ export interface ScoutRules {
   binSteps: number[];
   minTvlUsd: number;
   maxTvlUsd: number;
-  minVol30mUsd: number;
-  minAgeH: number;
+  /** null = no minimum (the 30-min volume must still be known: it is a ranking input) */
+  minVol30mUsd: number | null;
+  /** null = no age rule at all */
+  minAgeH: number | null;
   reentryCooldownSec: number;
 }
 
@@ -42,6 +44,14 @@ export const SCOUT_RULES_V0: ScoutRules = {
   minAgeH: 1,
   reentryCooldownSec: 30 * 60,
 };
+
+/**
+ * v1 (decision 30 Nov): v0 without its two hard minimums, 30-min volume >= $3,000 and age >= 1 h.
+ * On the leader's archive (60 s buffer, 45 test opens) they missed 21 and 7 of his real opens; the
+ * age rule removed only 0.5 % of the other pools. Volume still ranks (with fee/TVL); TVL >= $3,000
+ * and every other rule stay as in v0. Run side by side with v0 on the same snapshots.
+ */
+export const SCOUT_RULES_V1: ScoutRules = { ...SCOUT_RULES_V0, minVol30mUsd: null, minAgeH: null };
 
 export interface Candidate {
   pool: string;
@@ -70,9 +80,9 @@ export function rankUniverse(
     if (p.bs === undefined || !rules.binSteps.includes(p.bs)) reasons.push(`bin_step_${p.bs ?? "?"}`);
     if (p.tvl === undefined || p.tvl < rules.minTvlUsd) reasons.push("tvl_low");
     else if (p.tvl > rules.maxTvlUsd) reasons.push("tvl_high");
-    if (vol30m === undefined || vol30m < rules.minVol30mUsd) reasons.push("volume_low");
+    if (vol30m === undefined || (rules.minVol30mUsd !== null && vol30m < rules.minVol30mUsd)) reasons.push("volume_low");
     if (ftr30m === undefined || !(ftr30m > 0)) reasons.push("no_fee_rate");
-    if (ageH === undefined || ageH < rules.minAgeH) reasons.push("too_new");
+    if (rules.minAgeH !== null && (ageH === undefined || ageH < rules.minAgeH)) reasons.push("too_new");
     if (ctx.blacklist?.has(p.a) || (p.x && ctx.blacklist?.has(p.x))) reasons.push("blacklisted");
     if (ctx.held.has(p.a)) reasons.push("already_held");
     const left = ctx.lastExitMs.get(p.a);

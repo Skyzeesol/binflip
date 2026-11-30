@@ -69,3 +69,39 @@ describe("scout decision record", () => {
     expect(sig4({ a: 1.23456789, b: [93720.3931, 7], c: null })).toEqual({ a: 1.235, b: [93720, 7], c: null });
   });
 });
+
+describe("scout v1 (v0 without the 30-min volume and age minimums)", () => {
+  it("accepts low-volume and brand-new pools v0 rejects; TVL and the other rules stay; volume must still be known", async () => {
+    const { SCOUT_RULES_V1 } = await import("../src/scout.js");
+    const pools = [
+      pool("lowvol", { v: { "30m": 100 } }),
+      pool("young", { c: NOW - 10 * 60_000 }),
+      pool("tinytvl", { tvl: 500 }),
+      pool("novol", { v: {} }),
+      pool("nocreated", { c: undefined }),
+    ];
+    const v0 = Object.fromEntries(rankUniverse(pools, NOW, ctx()).map((x) => [x.pool, x]));
+    const v1 = Object.fromEntries(rankUniverse(pools, NOW, ctx(), SCOUT_RULES_V1).map((x) => [x.pool, x]));
+    expect([v0.lowvol.eligible, v0.young.eligible]).toEqual([false, false]);
+    expect([v1.lowvol.eligible, v1.young.eligible, v1.nocreated.eligible]).toEqual([true, true, true]);
+    expect(v1.tinytvl.reasons).toEqual(["tvl_low"]);
+    expect(v1.novol.reasons).toEqual(["volume_low"]); // still a ranking input
+  });
+
+  it("each variant writes its own decision record with where the leader's pools rank; only one writes the full table", async () => {
+    const { ScoutBook } = await import("../src/scoutBook.js");
+    const { scoutDecision } = await import("../src/scoutLoop.js");
+    const { SCOUT_RULES_V1 } = await import("../src/scout.js");
+    const out: Array<[string, any]> = [];
+    const universe = [pool("big", { v: { "30m": 90_000 } }), pool("leader", { v: { "30m": 200 } })];
+    const run = (rules: any, kind: string, writeUniverse: boolean) =>
+      scoutDecision({ book: new ScoutBook(() => {}, 3, kind === "scout" ? "v" : "w"), universe, nowMs: NOW, activeOf: async () => 0, write: (k, o) => out.push([k, o]), leaderPools: () => ["leader"], rules, kind, writeUniverse });
+    await run(undefined, "scout", true);
+    await run(SCOUT_RULES_V1, "scout-v1", false);
+    expect(out.filter(([k]) => k === "scout-universe")).toHaveLength(1);
+    const dec = (k: string) => out.find(([kk, o]) => kk === k && o.kind === "decision")![1];
+    expect(dec("scout").leaderRanks).toEqual([{ pool: "leader", eligible: false, rank: null, reasons: ["volume_low"] }]);
+    expect(dec("scout-v1").leaderRanks[0]).toMatchObject({ pool: "leader", eligible: true, rank: 2 });
+    expect(dec("scout-v1").chosen.map((c: any) => c.pool)).toEqual(["big", "leader"]);
+  });
+});

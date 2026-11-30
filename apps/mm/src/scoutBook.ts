@@ -63,7 +63,7 @@ export class ScoutBook {
   readonly lastExitMs = new Map<string, number>();
   private seq = 0;
 
-  constructor(private readonly emit: (e: ScoutEvent) => void, readonly maxPositions = 3) {}
+  constructor(private readonly emit: (e: ScoutEvent) => void, readonly maxPositions = 3, private readonly idPrefix = "v") {}
 
   snapshot(t: number): ScoutSnapshot {
     return { v: 1, savedAt: t, seq: this.seq, open: [...this.open.values()].map((p) => ({ ...p, range: { ...p.range }, entry: { ...p.entry } })), lastExitMs: [...this.lastExitMs] };
@@ -100,7 +100,7 @@ export class ScoutBook {
     const bs = pool.bs!;
     const range = mmPlace("sol", active, bs);
     const p: VirtualPosition = {
-      id: `v${++this.seq}-${pool.a.slice(0, 6)}`, pool: pool.a, name: pool.n, binStep: bs, range, openedAt: t,
+      id: `${this.idPrefix}${++this.seq}-${pool.a.slice(0, 6)}`, pool: pool.a, name: pool.n, binStep: bs, range, openedAt: t,
       entry: { active, ftr30m: pool.ftr?.["30m"] ?? 0, tvl: pool.tvl, vol30m: pool.v?.["30m"], ...meta },
       x: 0, y: SCOUT_LOT_LAMPORTS, moves: 0, lastMoveAt: t, lastActive: active, belowFeeStreak: 0, inRangeSec: 0, lastTickAt: t,
     };

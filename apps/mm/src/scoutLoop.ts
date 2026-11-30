@@ -1,4 +1,4 @@
-import { rankUniverse, rejectionSummary, type UniversePool } from "./scout.js";
+import { rankUniverse, rejectionSummary, SCOUT_RULES_V0, type ScoutRules, type UniversePool } from "./scout.js";
 import type { ScoutBook } from "./scoutBook.js";
 
 /** The universe: the same Meteora rankings the recorder samples (busiest + best fee/TVL), merged. */
@@ -40,11 +40,16 @@ export async function scoutDecision(d: {
   activeOf: (pool: string) => Promise<number | undefined>;
   write: (kind: string, obj: Record<string, unknown>) => void;
   leaderPools?: () => string[]; // for later comparison only (not used to decide)
+  /** Rule set (default v0) and the record file of this variant; the full table is written by one variant only. */
+  rules?: ScoutRules;
+  kind?: string;
+  writeUniverse?: boolean;
 }): Promise<void> {
+  const kind = d.kind ?? "scout";
   const t = Math.floor(d.nowMs / 1000);
   const byPool = new Map(d.universe.map((p) => [p.a, p]));
   d.book.onUniverse(byPool, t);
-  const cands = rankUniverse(d.universe, d.nowMs, { held: new Set(d.book.pools()), lastExitMs: d.book.lastExitMs });
+  const cands = rankUniverse(d.universe, d.nowMs, { held: new Set(d.book.pools()), lastExitMs: d.book.lastExitMs }, d.rules ?? SCOUT_RULES_V0);
   const chosen: Array<{ pool: string; rank?: number; score?: number; why: string }> = [];
   const skipped: Array<{ pool: string; why: string }> = [];
   for (const c of cands.filter((x) => x.eligible)) {
@@ -56,7 +61,7 @@ export async function scoutDecision(d: {
   }
   // the full candidate table (every pool, eligible or not, with its raw windows): lets pools we did
   // NOT pick be compared later. One line per decision, its own file (larger than the decision log).
-  d.write("scout-universe", {
+  if (d.writeUniverse !== false) d.write("scout-universe", {
     t,
     rows: cands.map((c) => {
       const u = byPool.get(c.pool)!;
@@ -64,14 +69,18 @@ export async function scoutDecision(d: {
     }),
     cols: ["pool", "name", "binStep", "tvl", "created", "mcap", "volume", "fees", "feeTvl", "eligible", "reasons", "score", "rank"],
   });
-  d.write("scout", {
+  // where the leader's current pools stand in THIS variant (comparison only)
+  const byCand = new Map(cands.map((c) => [c.pool, c]));
+  const leaderPools = d.leaderPools?.() ?? null;
+  const leaderRanks = leaderPools?.map((p) => { const c = byCand.get(p); return c ? { pool: p, eligible: c.eligible, rank: c.rank ?? null, reasons: c.reasons } : { pool: p, inUniverse: false }; }) ?? null;
+  d.write(kind, {
     kind: "decision", t, universe: d.universe.length, eligible: cands.filter((c) => c.eligible).length,
     rejected: rejectionSummary(cands), top: cands.slice(0, 15), chosen, skipped, held: d.book.pools(),
-    leaderPools: d.leaderPools?.() ?? null,
+    leaderPools, leaderRanks,
   });
   // one observation per open virtual position per decision (2 min): the raw data for the offline fee estimate
   for (const p of d.book.open.values()) {
     const u = byPool.get(p.pool);
-    d.write("scout", { kind: "obs", t, id: p.id, pool: p.pool, active: p.lastActive, range: p.range, x: p.x, y: p.y, moves: p.moves, inRangeSec: p.inRangeSec, ftr: u?.ftr ?? null, fees: u?.f ?? null, vol: u?.v ?? null, tvl: u?.tvl ?? null, inUniverse: !!u });
+    d.write(kind, { kind: "obs", t, id: p.id, pool: p.pool, active: p.lastActive, range: p.range, x: p.x, y: p.y, moves: p.moves, inRangeSec: p.inRangeSec, ftr: u?.ftr ?? null, fees: u?.f ?? null, vol: u?.v ?? null, tvl: u?.tvl ?? null, inUniverse: !!u });
   }
 }

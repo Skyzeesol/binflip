@@ -29,6 +29,7 @@ import { WriterLock, pruneJsonl } from "./writerLock.js";
 import { Readiness, closeAllMtime, ourPoolAges, writeStatus } from "./status.js";
 import { ScoutBook } from "./scoutBook.js";
 import { fetchUniverse, scoutDecision } from "./scoutLoop.js";
+import { SCOUT_RULES_V0, SCOUT_RULES_V1 } from "./scout.js";
 import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 
@@ -76,18 +77,28 @@ await runService("mm", async ({ config, log }) => {
   const scoutOn = process.env.MM_SCOUT === "1";
   if (scoutOn && wantLive) throw new Error("MM_SCOUT=1 is shadow-only: refusing in live mode");
   // the scout's virtual positions survive restarts (MM_OUT_DIR/scout-book.json, saved after every change)
-  const scoutFile = path.join(OUT_DIR, "scout-book.json");
-  const saveScout = () => {
-    if (!scout) return;
-    try {
-      fs.writeFileSync(scoutFile + ".tmp", JSON.stringify(scout.snapshot(Math.floor(Date.now() / 1000))));
-      fs.renameSync(scoutFile + ".tmp", scoutFile);
-    } catch (err) { log.error({ err: (err as Error).message }, "scout book save failed"); }
+  // v0 (reference) and, with MM_SCOUT_V1=1, v1 side by side on the same snapshots and ticks; each
+  // variant has its own records (scout / scout-v1) and its own persisted book.
+  const makeScout = (kind: string, file: string, idPrefix: string) => {
+    const save = () => {
+      try {
+        fs.writeFileSync(file + ".tmp", JSON.stringify(b.snapshot(Math.floor(Date.now() / 1000))));
+        fs.renameSync(file + ".tmp", file);
+      } catch (err) { log.error({ err: (err as Error).message, kind }, "scout book save failed"); }
+    };
+    const b: ScoutBook = new ScoutBook((e) => { write(kind, e as unknown as Record<string, unknown>); if (e.kind !== "resume") save(); }, 3, idPrefix);
+    return { b, save, file, kind };
   };
-  const scout = scoutOn ? new ScoutBook((e) => { write("scout", e as unknown as Record<string, unknown>); if (e.kind !== "resume") saveScout(); }) : null;
+  const scouts = scoutOn
+    ? [
+      { ...makeScout("scout", path.join(OUT_DIR, "scout-book.json"), "v"), rules: SCOUT_RULES_V0 },
+      ...(process.env.MM_SCOUT_V1 === "1" ? [{ ...makeScout("scout-v1", path.join(OUT_DIR, "scout-v1-book.json"), "w"), rules: SCOUT_RULES_V1 }] : []),
+    ]
+    : [];
+  const scout = scouts[0]?.b ?? null;
   const book = {
-    pools: () => [...new Set([...shadow.pools(), ...(scout?.pools() ?? [])])],
-    onTick: (pool: string, active: number, t: number, slot?: number) => { scout?.onTick(pool, active, t); return shadow.onTick(pool, active, t, slot); },
+    pools: () => [...new Set([...shadow.pools(), ...scouts.flatMap((s) => s.b.pools())])],
+    onTick: (pool: string, active: number, t: number, slot?: number) => { for (const s of scouts) s.b.onTick(pool, active, t); return shadow.onTick(pool, active, t, slot); },
     checkExits: (t: number) => shadow.checkExits(t),
   };
   let live: LiveMm | null = null;
@@ -133,10 +144,12 @@ await runService("mm", async ({ config, log }) => {
   const pruned = pruneJsonl(OUT_DIR, cfg.keepDays);
   if (pruned.length) log.info({ pruned: pruned.length }, "old record files removed");
   // after write() exists: restore emits a resume record per position
-  if (scout && fs.existsSync(scoutFile)) {
-    try { scout.restore(JSON.parse(fs.readFileSync(scoutFile, "utf8")), Math.floor(Date.now() / 1000)); }
-    catch (err) { log.error({ err: (err as Error).message }, "scout book unreadable: starting empty"); }
+  for (const s of scouts) {
+    if (!fs.existsSync(s.file)) continue;
+    try { s.b.restore(JSON.parse(fs.readFileSync(s.file, "utf8")), Math.floor(Date.now() / 1000)); }
+    catch (err) { log.error({ err: (err as Error).message, kind: s.kind }, "scout book unreadable: starting empty"); }
   }
+
 
   // ── pool state ──────────────────────────────────────────────────────────────
   async function readPools(pools: string[]): Promise<Map<string, { activeId: number; binStep: number; slot: number }>> {
@@ -268,14 +281,17 @@ await runService("mm", async ({ config, log }) => {
     };
     loop("scout", 120_000, async () => {
       const universe = await fetchUniverse(getJson);
-      await scoutDecision({
-        book: scout, universe, nowMs: Date.now(), write,
-        activeOf: async (p) => (await readPools([p])).get(p)?.activeId,
-        leaderPools: () => shadow.pools(), // recorded for comparison only
-      });
-      saveScout();
+      const nowMs = Date.now(); // the same snapshot and moment for every variant
+      for (const [i, s] of scouts.entries()) {
+        await scoutDecision({
+          book: s.b, universe, nowMs, write, rules: s.rules, kind: s.kind, writeUniverse: i === 0,
+          activeOf: async (p) => (await readPools([p])).get(p)?.activeId,
+          leaderPools: () => shadow.pools(), // recorded for comparison only
+        });
+        s.save();
+      }
     });
-    log.info({ maxPositions: scout.maxPositions }, "scout: independent pool selection on (shadow, virtual positions)");
+    log.info({ maxPositions: scout.maxPositions, variants: scouts.map((s) => s.kind) }, "scout: independent pool selection on (shadow, virtual positions)");
   }
   loop("tick", TICK_MS, async () => {
     await serviceTick({ book, live, watcher, readPools, write, gate });
@@ -284,7 +300,7 @@ await runService("mm", async ({ config, log }) => {
   const statsTimer = setInterval(() => {
     const stale = staleNow();
     const liveStatus = live?.status() ?? null;
-    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feed.state.retry.length, leaderProviderErrors: feed.providerErrors, leaderScanPending: feed.state.scan?.collected.length ?? 0, wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
+    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, scoutV1Open: scouts[1]?.b.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feed.state.retry.length, leaderProviderErrors: feed.providerErrors, leaderScanPending: feed.state.scan?.collected.length ?? 0, wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
     log.info(s, "mm stats");
     write("stats", { t: Math.floor(Date.now() / 1000), ...s });
     if (liveStatus) {
