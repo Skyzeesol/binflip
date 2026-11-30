@@ -1,0 +1,373 @@
+{
+ "recorderDir": "/home/claude/ilginc/live",
+ "generatedAt": "2026-11-30T17:21:54.345Z",
+ "uncertainBelowSec": 60,
+ "opensTotal": 227,
+ "opensMatched": 165,
+ "opensNoSnapshotWithin5min": 10,
+ "opensPoolNotInSnapshot": 52,
+ "opensMatchedTimeCertain": 100,
+ "opensMatchedTimeUncertain": 65,
+ "opensWithDex": 126,
+ "opensWithPreOpenActiveBin": 91,
+ "opensBySide": {
+  "sol": 227
+ },
+ "views": {
+  "A_all": {
+   "opens": 165,
+   "train": 82,
+   "test": 83,
+   "medianOthers": 328
+  },
+  "A_certain": {
+   "opens": 100,
+   "train": 55,
+   "test": 45,
+   "medianOthers": 321
+  },
+  "B_scoutUniverse": {
+   "opens": 157,
+   "train": 75,
+   "test": 82,
+   "medianOthers": 297
+  }
+ },
+ "matchedOutsideScoutBinSteps": 8,
+ "split": "2026-11-28T16:08:54.000Z",
+ "firstOpen": "2026-11-25T18:37:29.000Z",
+ "lastOpen": "2026-11-30T16:45:49.000Z",
+ "shards": {
+  "tx": {
+   "files": 115,
+   "first": "tx.2026112523.jsonl.gz",
+   "last": "tx.2026113017.jsonl.gz"
+  },
+  "universe": {
+   "files": 115,
+   "first": "universe.2026112523.jsonl.gz",
+   "last": "universe.2026113017.jsonl.gz"
+  },
+  "dex": {
+   "files": 91,
+   "first": "dex.2026112623.jsonl.gz",
+   "last": "dex.2026113017.jsonl.gz"
+  },
+  "pool": {
+   "files": 115,
+   "first": "pool.2026112523.jsonl.gz",
+   "last": "pool.2026113017.jsonl.gz"
+  }
+ },
+ "universeSnapshots": 3005,
+ "universeSnapshotsWithEndTime": 0,
+ "dexRecords": 143,
+ "scout": {
+  "A_all": {
+   "tvl>=3000": {
+    "train": {
+     "n": 82,
+     "known": 82,
+     "missed": 1,
+     "missedPct": 1.2,
+     "others": 25596,
+     "othersKnown": 25596,
+     "removed": 9665,
+     "removedPct": 37.8
+    },
+    "test": {
+     "n": 83,
+     "known": 83,
+     "missed": 4,
+     "missedPct": 4.8,
+     "others": 27661,
+     "othersKnown": 27661,
+     "removed": 11642,
+     "removedPct": 42.1
+    }
+   },
+   "vol_30m>=3000": {
+    "train": {
+     "n": 82,
+     "known": 82,
+     "missed": 36,
+     "missedPct": 43.9,
+     "others": 25596,
+     "othersKnown": 25596,
+     "removed": 22659,
+     "removedPct": 88.5
+    },
+    "test": {
+     "n": 83,
+     "known": 83,
+     "missed": 39,
+     "missedPct": 47,
+     "others": 27661,
+     "othersKnown": 27661,
+     "removed": 24612,
+     "removedPct": 89
+    }
+   },
+   "ageH>=1": {
+    "train": {
+     "n": 82,
+     "known": 82,
+     "missed": 15,
+     "missedPct": 18.3,
+     "others": 25596,
+     "othersKnown": 25571,
+     "removed": 199,
+     "removedPct": 0.8
+    },
+    "test": {
+     "n": 83,
+     "known": 83,
+     "missed": 15,
+     "missedPct": 18.1,
+     "others": 27661,
+     "othersKnown": 27627,
+     "removed": 146,
+     "removedPct": 0.5
+    }
+   },
+   "three_together": {
+    "train": {
+     "n": 82,
+     "missed": 51,
+     "missedPct": 62.2,
+     "others": 25596,
+     "removed": 22747,
+     "removedPct": 88.9
+    },
+    "test": {
+     "n": 83,
+     "missed": 51,
+     "missedPct": 61.4,
+     "others": 27661,
+     "removed": 24679,
+     "removedPct": 89.2
+    }
+   },
+   "full_scout_v0": {
+    "train": {
+     "n": 82,
+     "pass": 29,
+     "failedBelowRule": 53,
+     "failedMissingData": 0,
+     "othersRemovedPct": 90.8
+    },
+    "test": {
+     "n": 83,
+     "pass": 32,
+     "failedBelowRule": 51,
+     "failedMissingData": 0,
+     "othersRemovedPct": 91
+    }
+   }
+  },
+  "A_certain": {
+   "tvl>=3000": {
+    "train": {
+     "n": 55,
+     "known": 55,
+     "missed": 1,
+     "missedPct": 1.8,
+     "others": 16733,
+     "othersKnown": 16733,
+     "removed": 5936,
+     "removedPct": 35.5
+    },
+    "test": {
+     "n": 45,
+     "known": 45,
+     "missed": 0,
+     "missedPct": 0,
+     "others": 14935,
+     "othersKnown": 14935,
+     "removed": 6221,
+     "removedPct": 41.7
+    }
+   },
+   "vol_30m>=3000": {
+    "train": {
+     "n": 55,
+     "known": 55,
+     "missed": 25,
+     "missedPct": 45.5,
+     "others": 16733,
+     "othersKnown": 16733,
+     "removed": 14725,
+     "removedPct": 88
+    },
+    "test": {
+     "n": 45,
+     "known": 45,
+     "missed": 21,
+     "missedPct": 46.7,
+     "others": 14935,
+     "othersKnown": 14935,
+     "removed": 13233,
+     "removedPct": 88.6
+    }
+   },
+   "ageH>=1": {
+    "train": {
+     "n": 55,
+     "known": 55,
+     "missed": 5,
+     "missedPct": 9.1,
+     "others": 16733,
+     "othersKnown": 16718,
+     "removed": 134,
+     "removedPct": 0.8
+    },
+    "test": {
+     "n": 45,
+     "known": 45,
+     "missed": 7,
+     "missedPct": 15.6,
+     "others": 14935,
+     "othersKnown": 14917,
+     "removed": 81,
+     "removedPct": 0.5
+    }
+   },
+   "three_together": {
+    "train": {
+     "n": 55,
+     "missed": 30,
+     "missedPct": 54.5,
+     "others": 16733,
+     "removed": 14786,
+     "removedPct": 88.4
+    },
+    "test": {
+     "n": 45,
+     "missed": 27,
+     "missedPct": 60,
+     "others": 14935,
+     "removed": 13272,
+     "removedPct": 88.9
+    }
+   },
+   "full_scout_v0": {
+    "train": {
+     "n": 55,
+     "pass": 24,
+     "failedBelowRule": 31,
+     "failedMissingData": 0,
+     "othersRemovedPct": 90.3
+    },
+    "test": {
+     "n": 45,
+     "pass": 18,
+     "failedBelowRule": 27,
+     "failedMissingData": 0,
+     "othersRemovedPct": 90.7
+    }
+   }
+  },
+  "B_scoutUniverse": {
+   "tvl>=3000": {
+    "train": {
+     "n": 75,
+     "known": 75,
+     "missed": 0,
+     "missedPct": 0,
+     "others": 20975,
+     "othersKnown": 20975,
+     "removed": 8225,
+     "removedPct": 39.2
+    },
+    "test": {
+     "n": 82,
+     "known": 82,
+     "missed": 3,
+     "missedPct": 3.7,
+     "others": 24598,
+     "othersKnown": 24598,
+     "removed": 10526,
+     "removedPct": 42.8
+    }
+   },
+   "vol_30m>=3000": {
+    "train": {
+     "n": 75,
+     "known": 75,
+     "missed": 32,
+     "missedPct": 42.7,
+     "others": 20975,
+     "othersKnown": 20975,
+     "removed": 18659,
+     "removedPct": 89
+    },
+    "test": {
+     "n": 82,
+     "known": 82,
+     "missed": 38,
+     "missedPct": 46.3,
+     "others": 24598,
+     "othersKnown": 24598,
+     "removed": 22028,
+     "removedPct": 89.6
+    }
+   },
+   "ageH>=1": {
+    "train": {
+     "n": 75,
+     "known": 75,
+     "missed": 14,
+     "missedPct": 18.7,
+     "others": 20975,
+     "othersKnown": 20953,
+     "removed": 179,
+     "removedPct": 0.9
+    },
+    "test": {
+     "n": 82,
+     "known": 82,
+     "missed": 15,
+     "missedPct": 18.3,
+     "others": 24598,
+     "othersKnown": 24565,
+     "removed": 128,
+     "removedPct": 0.5
+    }
+   },
+   "three_together": {
+    "train": {
+     "n": 75,
+     "missed": 46,
+     "missedPct": 61.3,
+     "others": 20975,
+     "removed": 18737,
+     "removedPct": 89.3
+    },
+    "test": {
+     "n": 82,
+     "missed": 50,
+     "missedPct": 61,
+     "others": 24598,
+     "removed": 22092,
+     "removedPct": 89.8
+    }
+   },
+   "full_scout_v0": {
+    "train": {
+     "n": 75,
+     "pass": 29,
+     "failedBelowRule": 46,
+     "failedMissingData": 0,
+     "othersRemovedPct": 90.7
+    },
+    "test": {
+     "n": 82,
+     "pass": 32,
+     "failedBelowRule": 50,
+     "failedMissingData": 0,
+     "othersRemovedPct": 91
+    }
+   }
+  }
+ }
+}
