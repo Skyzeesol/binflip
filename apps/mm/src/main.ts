@@ -108,6 +108,7 @@ await runService("mm", async ({ config, log }) => {
       stateFile: path.join(OUT_DIR, "live-state.json"),
       killFile: process.env.MM_KILL_FILE ?? path.join(OUT_DIR, "STOP"),
       closeAllFile: process.env.MM_CLOSE_ALL_FILE ?? path.join(OUT_DIR, "CLOSE_ALL"),
+      sellFile: process.env.MM_SELL_FILE ?? path.join(OUT_DIR, "SELL.json"),
     }, log, (kind, obj) => write(kind, obj));
     const balance = await conn.getBalance(owner);
     log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions }, "LIVE: mm will send transactions");

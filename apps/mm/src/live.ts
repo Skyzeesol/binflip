@@ -39,6 +39,8 @@ export interface LiveOptions {
   killFile: string;
   /** If this file exists, every open position is closed (and its token sold). */
   closeAllFile: string;
+  /** Sell requests for tokens sitting in the wallet (see takeSellRequests). */
+  sellFile?: string;
   /**
    * Close after this long without a move (seconds). OFF unless set: on the full archive the
    * leader closed at a 55-min idle only 9–19% of the time (holdout.mjs, H3 rule view), so in
@@ -626,11 +628,57 @@ export class LiveMm {
   async reconcileLeaderPositions(why = "periodic"): Promise<void> {
     const leaderPositions = [...new Set([...this.ours.keys(), ...this.opening.keys()])];
     if (!leaderPositions.length) return;
-    const infos = await this.builder.connection.getMultipleAccountsInfo(leaderPositions.map((k) => new PublicKey(k)), "confirmed");
+    // our own position accounts in the same read: one closed by hand (wallet app) is noticed too
+    const own = [...this.ours.values()].filter((p) => !p.closeRequested && !p.closing && !p.rebalanceInFlight && !this.locks.has(p.position));
+    const keys = [...leaderPositions, ...own.map((p) => p.position)];
+    const infos = await this.builder.connection.getMultipleAccountsInfo(keys.map((k) => new PublicKey(k)), "confirmed");
     for (const [i, lp] of leaderPositions.entries()) {
       if (infos[i] !== null) continue;
       this.record("live", { t: Math.floor(Date.now() / 1000), kind: "leader_position_gone", why, leaderPosition: lp });
       await this.onLeaderClose(lp, "leader_position_gone");
+    }
+    for (const [j, p] of own.entries()) {
+      if (!this.ours.has(p.leaderPosition) || p.closeRequested) continue; // closed with the leader just above
+      if (infos[leaderPositions.length + j] !== null) { this.goneStreak.delete(p.position); continue; }
+      // gone in two checks in a row (one empty answer can be a lagging RPC node): closed outside the bot
+      const n = (this.goneStreak.get(p.position) ?? 0) + 1;
+      this.goneStreak.set(p.position, n);
+      if (n < 2) continue;
+      this.goneStreak.delete(p.position);
+      this.record("live", { t: Math.floor(Date.now() / 1000), kind: "own_position_gone", why, position: p.position, leaderPosition: p.leaderPosition, pool: p.pool });
+      await this.close(p, "own_position_gone"); // verifies the account is gone and drops the record; nothing is sent
+    }
+  }
+
+  private readonly goneStreak = new Map<string, number>();
+
+  /**
+   * Sell tokens that sit in the wallet (left by a hand close, or by a move that put back less than it
+   * took out), on request: a JSON file [{ "mint": ..., "pool": ... }] at opts.sellFile. Each becomes
+   * a persisted sale of the wallet's balance of that mint at the time of the request, run by the same
+   * code as the sale after a close (Jupiter, else the pool; outcomes read from chain). The file is
+   * renamed once read. WSOL and mints already owed by another sale are refused.
+   */
+  private async takeSellRequests(now: number): Promise<void> {
+    const f = this.opts.sellFile;
+    if (!f || !fs.existsSync(f)) return;
+    const t = Math.floor(Date.now() / 1000);
+    let reqs: Array<{ mint?: string; pool?: string }> = [];
+    try { reqs = JSON.parse(fs.readFileSync(f, "utf8")); } catch (err) { reqs = []; this.record("live", { t, kind: "sell_request_invalid", error: String((err as Error).message).slice(0, 200) }); }
+    fs.renameSync(f, `${f}.done-${t}`);
+    for (const r of Array.isArray(reqs) ? reqs : []) {
+      const mint = String(r.mint ?? ""), pool = String(r.pool ?? "");
+      const refuse = (reason: string) => this.record("live", { t, kind: "sell_request_refused", reason, mint, pool });
+      if (!mint || !pool) { refuse("mint_and_pool_required"); continue; }
+      if (mint === WSOL_MINT) { refuse("wsol"); continue; }
+      if ([...this.sales.values()].some((x) => x.mintX === mint)) { refuse("already_owed"); continue; }
+      let bal: bigint;
+      try { bal = await withTimeout(this.builder.tokenBalance(mint), PREP_TIMEOUT_MS, "token balance read"); } catch (err) { refuse(`balance_read_failed: ${(err as Error).message}`.slice(0, 200)); continue; }
+      if (bal <= 0n) { refuse("zero_balance"); continue; }
+      const key = `manual:${mint}:${t}`;
+      this.sales.set(key, { leaderPosition: "manual", position: key, pool, mintX: mint, since: t, tries: 0, nextAt: now, closeSigs: [], amount: bal.toString(), sold: "0" });
+      this.save();
+      this.record("live", { t, kind: "sell_requested", mint, pool, amount: bal.toString() });
     }
   }
 
@@ -658,6 +706,7 @@ export class LiveMm {
       if (changed) this.save();
     }
     await this.recoverOpening();
+    await this.takeSellRequests(now).catch((err) => this.log.warn({ err: (err as Error).message }, "live: sell request failed"));
     if (Date.now() - this.lastLeaderCheck >= (this.opts.leaderCheckMs ?? 60_000)) {
       this.lastLeaderCheck = Date.now();
       await this.reconcileLeaderPositions().catch((err) => this.log.warn({ err: (err as Error).message }, "live: leader position check failed"));

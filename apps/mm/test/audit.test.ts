@@ -18,7 +18,7 @@ function make(c: FakeChain, o: { dir?: string; maxPositions?: number } = {}) {
   const records: Array<Record<string, unknown>> = [];
   const mm = new LiveMm(c.builder() as never, c.sender() as never, new PublicKey(OWNER), {
     lotLamports: LOT, maxPositions: o.maxPositions ?? 3, reserveLamports: RESERVE, slippageBins: 0, priorityMicroLamports: 0, settleEveryMs: 0,
-    stateFile: path.join(dir, "state.json"), killFile: path.join(dir, "STOP"), closeAllFile: path.join(dir, "CLOSE_ALL"),
+    stateFile: path.join(dir, "state.json"), killFile: path.join(dir, "STOP"), closeAllFile: path.join(dir, "CLOSE_ALL"), sellFile: path.join(dir, "SELL.json"),
   }, { info() {}, warn() {}, error() {}, debug() {} } as never, (_k, obj) => records.push(obj));
   (mm as unknown as { jupiter: unknown }).jupiter = c.jupiter();
   const kinds = () => records.map((r) => `${r.kind}${r.reason ? `:${r.reason}` : ""}`);
@@ -400,3 +400,50 @@ describe("recovery and budget", () => {
   });
 });
 
+
+describe("hand-closed positions and wallet token sales", () => {
+  const LEADER_POS = "7RmgHcEEmfTfP84maFNZKHiEaxK6J2wg1EqcLjdouqJo";
+  it("our position closed outside the bot (wallet app) is dropped after two checks; nothing is sent", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    c.accounts.set(LEADER_POS, { pool: "P", lower: 0, upper: 0, x: 0n, y: 1n }); // the leader's position still exists
+    const p = await openOne(c, m, LEADER_POS);
+    c.accounts.delete(p.position); // closed by hand
+    await m.mm.reconcileLeaderPositions();
+    expect(m.mm.openCount).toBe(1); // one empty answer is not enough
+    await m.mm.reconcileLeaderPositions();
+    await flush();
+    expect(m.mm.openCount).toBe(0);
+    expect(m.kinds()).toContain("own_position_gone");
+    expect(c.broadcasts.map((b) => b.kind)).toEqual(["open"]);
+  });
+
+  it("a position that reappears between checks is kept", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    c.accounts.set(LEADER_POS, { pool: "P", lower: 0, upper: 0, x: 0n, y: 1n });
+    const p = await openOne(c, m, LEADER_POS);
+    const acct = c.accounts.get(p.position)!;
+    c.accounts.delete(p.position);
+    await m.mm.reconcileLeaderPositions();
+    c.accounts.set(p.position, acct); // a lagging node, then the account again
+    await m.mm.reconcileLeaderPositions();
+    c.accounts.delete(p.position);
+    await m.mm.reconcileLeaderPositions();
+    expect(m.mm.openCount).toBe(1);
+  });
+
+  it("SELL.json sells the wallet's balance of a mint through the normal sale path; the file is consumed", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    c.tokens.set(TOKEN, 11_732_000_000n);
+    fs.writeFileSync(path.join(m.dir, "SELL.json"), JSON.stringify([{ mint: TOKEN, pool: "P" }, { mint: "So11111111111111111111111111111111111111112", pool: "P" }, { mint: "Other1111111111111111111111111111111111111", pool: "" }]));
+    await m.tick();
+    await m.tick(Math.floor(Date.now() / 1000) + 60);
+    expect(c.token(TOKEN)).toBe(0n);
+    expect(m.records.map((r) => r.kind)).toEqual(["sell_requested", "sell_request_refused", "sell_request_refused", "sell", "sell_done"]);
+    expect(m.records.filter((r) => r.kind === "sell_request_refused").map((r) => r.reason)).toEqual(["wsol", "mint_and_pool_required"]);
+    expect(fs.existsSync(path.join(m.dir, "SELL.json"))).toBe(false);
+    expect(m.state().sales).toHaveLength(0);
+  });
+});
