@@ -441,9 +441,43 @@ describe("hand-closed positions and wallet token sales", () => {
     await m.tick();
     await m.tick(Math.floor(Date.now() / 1000) + 60);
     expect(c.token(TOKEN)).toBe(0n);
-    expect(m.records.map((r) => r.kind)).toEqual(["sell_requested", "sell_request_refused", "sell_request_refused", "sell", "sell_done"]);
+    expect(m.records.map((r) => r.kind)).toEqual(["sell_requested", "sell_request_refused", "sell_request_refused", "sell_amount", "sell", "sell_done"]);
     expect(m.records.filter((r) => r.kind === "sell_request_refused").map((r) => r.reason)).toEqual(["wsol", "mint_and_pool_required"]);
     expect(fs.existsSync(path.join(m.dir, "SELL.json"))).toBe(false);
     expect(m.state().sales).toHaveLength(0);
+  });
+
+  it("hand-close path: an account that is back at the final read is kept, and nothing is ever sent", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    c.accounts.set(LEADER_POS, { pool: "P", lower: 0, upper: 0, x: 0n, y: 1n });
+    const p = await openOne(c, m, LEADER_POS);
+    const acct = c.accounts.get(p.position)!;
+    c.accounts.delete(p.position);
+    // the third (final) read sees the account again: a lagging node answered the first two
+    await m.mm.reconcileLeaderPositions();
+    const orig = (m.mm as unknown as { builder: { connection: { getAccountInfo: (...a: unknown[]) => Promise<unknown> } } }).builder.connection;
+    const real = orig.getAccountInfo.bind(orig);
+    orig.getAccountInfo = async (...a: unknown[]) => { c.accounts.set(p.position, acct); return real(...a); };
+    await m.mm.reconcileLeaderPositions();
+    await flush();
+    expect(m.mm.openCount).toBe(1);
+    expect(c.broadcasts.map((b) => b.kind)).toEqual(["open"]);
+    expect(m.kinds()).not.toContain("own_position_gone");
+  });
+
+  it("SELL.json with a failing balance read: the request stays queued and is sold on a later pass", async () => {
+    const c = new FakeChain();
+    const m = make(c);
+    c.tokens.set(TOKEN, 5_000n);
+    c.balanceGlitches.push("error");
+    fs.writeFileSync(path.join(m.dir, "SELL.json"), JSON.stringify([{ mint: TOKEN, pool: "P" }]));
+    await m.tick();
+    expect(m.state().sales).toHaveLength(1); // queued, not dropped
+    expect(m.kinds()).toContain("sell_waiting_balance");
+    await m.tick(Math.floor(Date.now() / 1000) + 3600);
+    await m.tick(Math.floor(Date.now() / 1000) + 7200);
+    expect(c.token(TOKEN)).toBe(0n);
+    expect(m.kinds()).toContain("sell_done");
   });
 });

@@ -98,6 +98,8 @@ interface PendingSale {
   nextAt: number;
   /** Our close tx signatures (persisted before broadcast): the owed amount is read from them. */
   closeSigs: SentSig[];
+  /** A sale requested through the sell file: the owed amount is the wallet balance, read by the sale. */
+  manual?: boolean;
   /** Net token outflow of THIS position's close (raw units, decimal string); unset until read. */
   amount?: string;
   /** Raw units already sold (confirmed swaps). */
@@ -645,8 +647,16 @@ export class LiveMm {
       this.goneStreak.set(p.position, n);
       if (n < 2) continue;
       this.goneStreak.delete(p.position);
-      this.record("live", { t: Math.floor(Date.now() / 1000), kind: "own_position_gone", why, position: p.position, leaderPosition: p.leaderPosition, pool: p.pool });
-      await this.close(p, "own_position_gone"); // verifies the account is gone and drops the record; nothing is sent
+      // Drop the record only on a third, fresh read under the position lock; this path never sends a
+      // transaction (a close built here could go out if the account reappeared: lagging node).
+      await this.exclusive(p.position, async () => {
+        if (!this.ours.has(p.leaderPosition) || p.closeRequested || p.rebalanceInFlight) return;
+        const again = await this.builder.connection.getAccountInfo(new PublicKey(p.position), "confirmed");
+        if (again !== null) return; // it is there after all: keep managing it
+        this.ours.delete(p.leaderPosition);
+        this.save();
+        this.record("live", { t: Math.floor(Date.now() / 1000), kind: "own_position_gone", why, position: p.position, leaderPosition: p.leaderPosition, pool: p.pool });
+      });
     }
   }
 
@@ -672,13 +682,11 @@ export class LiveMm {
       if (!mint || !pool) { refuse("mint_and_pool_required"); continue; }
       if (mint === WSOL_MINT) { refuse("wsol"); continue; }
       if ([...this.sales.values()].some((x) => x.mintX === mint)) { refuse("already_owed"); continue; }
-      let bal: bigint;
-      try { bal = await withTimeout(this.builder.tokenBalance(mint), PREP_TIMEOUT_MS, "token balance read"); } catch (err) { refuse(`balance_read_failed: ${(err as Error).message}`.slice(0, 200)); continue; }
-      if (bal <= 0n) { refuse("zero_balance"); continue; }
+      // persisted first; the sale reads the wallet balance itself (retried with backoff on a failed read)
       const key = `manual:${mint}:${t}`;
-      this.sales.set(key, { leaderPosition: "manual", position: key, pool, mintX: mint, since: t, tries: 0, nextAt: now, closeSigs: [], amount: bal.toString(), sold: "0" });
+      this.sales.set(key, { leaderPosition: "manual", position: key, pool, mintX: mint, since: t, tries: 0, nextAt: now, closeSigs: [], sold: "0", manual: true });
       this.save();
-      this.record("live", { t, kind: "sell_requested", mint, pool, amount: bal.toString() });
+      this.record("live", { t, kind: "sell_requested", mint, pool });
     }
   }
 
@@ -886,7 +894,21 @@ export class LiveMm {
         x.nextAt = now + 5; // may still land: no new swap until it is known
         return;
       }
-      // 2) how much this close released
+      // 2) a sale on request: the wallet's balance of the mint, read once (a failed read is retried)
+      if (x.amount === undefined && x.manual) {
+        let bal: bigint;
+        try { bal = await withTimeout(this.builder.tokenBalance(x.mintX), PREP_TIMEOUT_MS, "token balance read"); } catch (err) { return retryLater(`balance read: ${(err as Error).message}`, "sell_waiting_balance"); }
+        if (bal <= 0n) {
+          this.sales.delete(position);
+          this.save();
+          this.record("live", { t, kind: "sell_skipped", reason: "zero_balance", mint: x.mintX, position });
+          return;
+        }
+        x.amount = bal.toString();
+        this.save();
+        this.record("live", { t, kind: "sell_amount", mint: x.mintX, position, amount: x.amount });
+      }
+      // 3) how much this close released
       if (x.amount === undefined) {
         if (!x.closeSigs.length) {
           // closed by someone else / before close signatures were recorded: amount unknown, sell nothing
