@@ -12,16 +12,27 @@ export interface LivePositionRow {
   /** Fees claimed so far (SOL, numeric string) and the part of them put back into the position. */
   claimedFeeSol?: string | null;
   compoundedFeeSol?: string | null;
+  /** Value taken out by partial removes / moves (SOL). NULL = unknown (legacy), counted as 0 here. */
+  withdrawnSol?: string | null;
 }
 
 /**
  * Fees that LEFT the position (claimed to the wallet / sold to SOL), in lamports. They count toward PnL
  * (the panel counts them too); compounded fees went back in and are already inside the bins' value.
  */
-export function feesTakenOutLamports(row: Pick<LivePositionRow, "claimedFeeSol" | "compoundedFeeSol">): number {
+export function feesTakenOutLamports(row: Pick<LivePositionRow, "claimedFeeSol" | "compoundedFeeSol" | "withdrawnSol">): number {
   const claimed = Number(row.claimedFeeSol ?? 0);
   const compounded = Number(row.compoundedFeeSol ?? 0);
-  return Math.max(0, Math.round((claimed - compounded) * 1e9));
+  // Liquidity a partial remove / move took out is ours too: without it a 50% leader remove looks like a 50% loss.
+  const withdrawn = Number(row.withdrawnSol ?? 0);
+  return Math.max(0, Math.round((claimed - compounded + withdrawn) * 1e9));
+}
+
+/** Position value in lamports at the current price (bins only, no fees). SOL-as-Y pools. */
+export async function dlmmPositionValueLamports(builder: DlmmTxBuilder, pool: string, position: string): Promise<number> {
+  const [info, pb] = await Promise.all([builder.poolInfo(pool), builder.positionBins(pool, position)]);
+  const px = Math.pow(1 + info.binStep / 10_000, info.activeBinId);
+  return pb.bins.reduce((s, b) => s + b.y + b.x * px, 0);
 }
 
 /**

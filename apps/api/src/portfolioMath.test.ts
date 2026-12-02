@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bucketOf, history, positionMetrics, rangeVsPrice, summarize, accountTotals } from "./portfolioMath.js";
+import { bucketOf, history, positionMetrics, rangeVsPrice, summarize, accountTotals, chainSummary } from "./portfolioMath.js";
 
 describe("portfolio math (LP Agent definitions)", () => {
   const now = new Date("2026-11-23T12:00:00Z");
@@ -16,6 +16,10 @@ describe("portfolio math (LP Agent definitions)", () => {
   it("no value or no cost basis = no PnL", () => {
     expect(positionMetrics({ invested: 0, value: 1, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0, openedAt: null, closedAt: null }).pnl).toBeNull();
     expect(positionMetrics({ invested: 1, value: null, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0, openedAt: null, closedAt: null }).pnl).toBeNull();
+    // leader removed half: 0.5 taken out, 0.52 still in → +0.02, not −0.48
+    expect(positionMetrics({ invested: 1, value: 0.52, withdrawn: 0.5, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0, openedAt: null, closedAt: null }).pnl).toBeCloseTo(0.02, 9);
+    // a legacy position whose withdrawals were never measured: unknown, not a loss
+    expect(positionMetrics({ invested: 1, value: 0.52, withdrawn: null, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0, openedAt: null, closedAt: null }).pnl).toBeNull();
   });
 
   it("summary: win rate, EV with a negative average loss, monthly profit", () => {
@@ -79,5 +83,21 @@ describe("account totals", () => {
   });
   it("no wallet balance = no net worth (never positions alone)", () => {
     expect(accountTotals({ sol: null, tokensValue: 0, positions: [{ value: 1, dryRun: false }] })).toMatchObject({ netWorth: null, complete: false, positionsValue: 1 });
+  });
+});
+
+describe("chain summary (live)", () => {
+  it("uses Meteora's wallet totals, per-pool win rate, plus DAMM V2 closes", () => {
+    const pools = [
+      { depositSol: 3.17, pnlSol: 0.02, feeSol: 0.05 },
+      { depositSol: 1, pnlSol: -0.172, feeSol: 0.01 },
+      { depositSol: 0.5, pnlSol: 0.01, feeSol: 0.002 },
+    ];
+    const s = chainSummary(pools, { pnlSol: -0.142, closedPositions: 4 }, [{ invested: 0.33, pnl: 0.03, fee: 0.004 }], 0.001, new Date("2026-11-25"), new Date("2026-12-02"));
+    expect(s.totalClosed).toBe(5);
+    expect(s.winRate).toBe(75);
+    expect(s.totalProfit).toBeCloseTo(-0.112, 9);
+    expect(s.feeEarned).toBeCloseTo(0.067, 9);
+    expect(s.avgInvested).toBeCloseTo(5 / 4, 9);
   });
 });

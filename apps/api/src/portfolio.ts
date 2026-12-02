@@ -5,7 +5,8 @@ import { z } from "zod";
 import { Queue } from "bullmq";
 import { NOTIFICATION_KINDS, QUEUES, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
-import { history, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals } from "./portfolioMath.js";
+import { history, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary } from "./portfolioMath.js";
+import { MeteoraData, closedPool, num } from "./meteora.js";
 
 type Pos = typeof schema.positions.$inferSelect;
 
@@ -56,6 +57,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
         claimedFee: Number(p.claimedFeeSol),
         compoundedFee: Number(p.compoundedFeeSol),
         unclaimedFee: n(p.unclaimedFeeSol) ?? 0,
+        withdrawn: n(p.withdrawnSol),
         openedAt: p.openedAt ?? p.createdAt,
         closedAt: p.closedAt,
       },
@@ -106,20 +108,52 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     protocol: z.enum(["all", "dlmm", "damm_v2"]).default("all"),
   });
 
+  const meteora = new MeteoraData();
+  /** Closed DLMM results of the agent wallet straight from the chain (Meteora), all pages. */
+  async function chainClosed(wallet: string) {
+    const total = await meteora.walletTotal(wallet);
+    const pools: ReturnType<typeof closedPool>[] = [];
+    for (let page = 1; page <= 25; page++) {
+      const r = (await meteora.walletClosed(wallet, page)) as { pools?: Array<Record<string, unknown>>; hasNext?: boolean };
+      pools.push(...(r.pools ?? []).map((p) => closedPool(p)));
+      if (!r.hasNext) break;
+    }
+    return { pools, pnlSol: num(total.totalPnlSol), closedPositions: num(total.totalClosedPositions) };
+  }
+
   // ── Header metrics + profit history ────────────────────────────────────
   app.get("/v1/portfolio", async (req) => {
     const q = Query.parse(req.query);
-    const all = await rows(req.userId!, q.protocol === "all" ? undefined : eq(schema.positions.protocol, q.protocol));
+    // Only the current mode's positions (dry-run copies never mix into live numbers).
+    const modeFilter = eq(schema.positions.dryRun, config.mode !== "live");
+    const all = await rows(req.userId!, q.protocol === "all" ? modeFilter : and(modeFilter, eq(schema.positions.protocol, q.protocol)));
     const now = new Date();
     const views = all.map(({ p }) => ({ p, m: view(p, null, new Map(), now) }));
     const closed = views.filter((v) => v.p.state === "CLOSED" && v.p.depositedSol > 0n);
     const open = views.filter((v) => v.p.state !== "CLOSED");
     const fees = views.reduce((s, v) => s + v.m.totalFee, 0);
-    const summary = summarize(closed.map((v) => ({ invested: v.m.invested, pnl: v.m.pnl, firstAt: v.m.openedAt })), fees, now);
+    let summary = summarize(closed.map((v) => ({ invested: v.m.invested, pnl: v.m.pnl, firstAt: v.m.openedAt })), fees, now);
+    let summarySource: "chain" | "records" = "records";
+    // Live: closed DLMM results come from the chain (what really came in and out), like LP Agent; our records
+    // can't know withdrawals made before they were tracked. DAMM V2 closes are added from our records.
+    const [w] = config.mode === "live" && q.protocol !== "damm_v2" ? await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, req.userId!)) : [];
+    if (w) {
+      try {
+        const c = await chainClosed(w.publicKey);
+        const damm = q.protocol === "all" ? closed.filter((v) => v.p.protocol === "damm_v2").map((v) => ({ invested: v.m.invested, pnl: v.m.pnl, fee: v.m.totalFee })) : [];
+        const openFees = open.reduce((s, v) => s + v.m.totalFee, 0);
+        const first = all.reduce<Date | null>((m, { p }) => (p.openedAt && (!m || p.openedAt < m) ? p.openedAt : m), null);
+        summary = chainSummary(c.pools, c, damm, openFees, first, now);
+        summarySource = "chain";
+      } catch {
+        /* Meteora unreachable: fall back to our records */
+      }
+    }
     const from = since(q.range);
     const inRange = closed.filter((v) => v.p.closedAt && v.p.closedAt >= from);
     return {
       summary,
+      summarySource,
       openValue: open.reduce((s, v) => s + (v.m.value ?? 0), 0),
       openUnclaimed: open.reduce((s, v) => s + (v.m.unclaimedFee ?? 0), 0),
       history: {

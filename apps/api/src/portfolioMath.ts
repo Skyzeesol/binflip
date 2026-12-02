@@ -13,6 +13,8 @@ export interface PositionNumbers {
   /** Claimed fees that went back into the position (already inside `value`). */
   compoundedFee: number;
   unclaimedFee: number;
+  /** Value taken out by partial removes / moves (SOL); null = unknown (before it was tracked). Default 0. */
+  withdrawn?: number | null;
   openedAt: Date | null;
   closedAt: Date | null;
 }
@@ -33,7 +35,9 @@ export function positionMetrics(p: PositionNumbers, now = new Date()): PositionM
   const totalFee = p.claimedFee + p.unclaimedFee;
   const feePct = p.invested > 0 ? (totalFee / p.invested) * 100 : null;
   // Claimed fees that left the position are profit on top of its value; compounded ones are already in it.
-  const pnl = p.value === null || p.invested <= 0 ? null : p.value + (p.claimedFee - p.compoundedFee) - p.invested;
+  // What partial removes took out is ours too; if that's unknown, so is the PnL (never "−50%").
+  const withdrawn = p.withdrawn === undefined ? 0 : p.withdrawn;
+  const pnl = p.value === null || p.invested <= 0 || withdrawn === null ? null : p.value + withdrawn + (p.claimedFee - p.compoundedFee) - p.invested;
   const pnlPct = pnl === null ? null : (pnl / p.invested) * 100;
   const end = p.closedAt ?? now;
   const ageMs = p.openedAt ? Math.max(0, end.getTime() - p.openedAt.getTime()) : null;
@@ -127,4 +131,36 @@ export function accountTotals(p: { sol: number | null; tokensValue: number; posi
   const dryRunValue = p.positions.filter((x) => x.dryRun).reduce((s, x) => s + (x.value ?? 0), 0);
   const complete = p.sol !== null;
   return { positionsValue, dryRunValue, complete, netWorth: complete ? p.sol! + p.tokensValue + positionsValue : null };
+}
+
+/**
+ * Closed-position summary from the chain (Meteora's per-pool totals for the wallet, the source LP Agent
+ * uses), plus closed DAMM V2 positions from our own records. Win rate, average invested and EV are per
+ * pool, the way Meteora aggregates closed positions.
+ */
+export function chainSummary(
+  pools: Array<{ depositSol: number; pnlSol: number; feeSol: number }>,
+  totals: { pnlSol: number; closedPositions: number },
+  extra: Array<{ invested: number; pnl: number | null; fee: number }>,
+  openFees: number,
+  firstAt: Date | null,
+  now = new Date(),
+): Summary {
+  const rows = [...pools.map((p) => ({ invested: p.depositSol, pnl: p.pnlSol as number | null })), ...extra.map((e) => ({ invested: e.invested, pnl: e.pnl }))];
+  const done = rows.filter((r) => r.pnl !== null) as Array<{ invested: number; pnl: number }>;
+  const wins = done.filter((r) => r.pnl > 0);
+  const losses = done.filter((r) => r.pnl <= 0);
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+  const winRate = done.length ? wins.length / done.length : null;
+  const totalProfit = totals.pnlSol + extra.reduce((s, e) => s + (e.pnl ?? 0), 0);
+  const months = firstAt ? Math.max(1, (now.getTime() - firstAt.getTime()) / (30 * DAY)) : null;
+  return {
+    totalClosed: totals.closedPositions + extra.length,
+    winRate: winRate === null ? null : winRate * 100,
+    avgInvested: rows.length ? avg(rows.map((r) => r.invested)) : null,
+    feeEarned: pools.reduce((s, p) => s + p.feeSol, 0) + extra.reduce((s, e) => s + e.fee, 0) + openFees,
+    totalProfit,
+    avgMonthlyProfit: months === null ? null : totalProfit / months,
+    expectedValue: winRate === null ? null : winRate * avg(wins.map((w) => w.pnl)) + (1 - winRate) * avg(losses.map((l) => l.pnl)),
+  };
 }

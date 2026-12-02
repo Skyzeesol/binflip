@@ -23,7 +23,7 @@ const MODE_TR: Record<string, string> = { mirror: "Sadece aynala", staged_flip: 
 
 const kb = (rows: Array<Array<[string, string]>>): Keyboard => ({ inline_keyboard: rows.map((r) => r.map(([text, data]) => ({ text, callback_data: data }))) });
 const sol = (v: number) => `${v.toFixed(4)} SOL`;
-const pct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+const pct = (v: number | null) => v === null ? "PnL ?" : `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 
 export interface PositionView {
@@ -31,19 +31,22 @@ export interface PositionView {
   invested: number;
   feesOut: number;
   unclaimed: number;
-  pnl: number;
-  pnlPct: number;
+  /** Taken out by partial removes (null = not measured for older positions: PnL unknown). */
+  withdrawn: number | null;
+  pnl: number | null;
+  pnlPct: number | null;
   inRange: boolean | null;
 }
 
-/** Same numbers as the panel: value + fees already taken out (claimed − compounded) − invested. */
-export function positionView(p: Pick<Pos, "currentValueSol" | "depositedSol" | "claimedFeeSol" | "compoundedFeeSol" | "unclaimedFeeSol" | "activeBinId" | "lowerBinId" | "upperBinId">): PositionView {
+/** Same numbers as the panel: value + withdrawn + fees already taken out (claimed − compounded) − invested. */
+export function positionView(p: Pick<Pos, "currentValueSol" | "withdrawnSol" | "depositedSol" | "claimedFeeSol" | "compoundedFeeSol" | "unclaimedFeeSol" | "activeBinId" | "lowerBinId" | "upperBinId">): PositionView {
   const value = Number(p.currentValueSol ?? 0);
   const invested = Number(p.depositedSol) / 1e9;
   const feesOut = Math.max(0, Number(p.claimedFeeSol ?? 0) - Number(p.compoundedFeeSol ?? 0));
-  const pnl = value + feesOut - invested;
+  const withdrawn = p.withdrawnSol === null ? null : Number(p.withdrawnSol ?? 0);
+  const pnl = withdrawn === null ? null : value + withdrawn + feesOut - invested;
   const inRange = p.activeBinId === null || p.lowerBinId === null || p.upperBinId === null ? null : p.activeBinId >= p.lowerBinId && p.activeBinId <= p.upperBinId;
-  return { value, invested, feesOut, unclaimed: Number(p.unclaimedFeeSol ?? 0), pnl, pnlPct: invested > 0 ? (pnl / invested) * 100 : 0, inRange };
+  return { value, invested, feesOut, unclaimed: Number(p.unclaimedFeeSol ?? 0), withdrawn, pnl, pnlPct: pnl === null ? null : invested > 0 ? (pnl / invested) * 100 : 0, inRange };
 }
 
 export class PositionsRemote {
@@ -74,7 +77,7 @@ export class PositionsRemote {
     const lines = rows.map((p, i) => {
       const v = positionView(p);
       total += v.value;
-      totalPnl += v.pnl;
+      totalPnl += v.pnl ?? 0;
       return `${i + 1}) ${this.name(p)} · ${sol(v.value)} · ${pct(v.pnlPct)}${v.inRange === false ? " · ⚠️ aralık dışı" : ""}`;
     });
     return {
@@ -163,7 +166,8 @@ export class PositionsRemote {
       `Kaynak: ${p.origin === "telegram" ? "Telegram" : p.origin === "panel" ? "Panel" : p.leaderId ? "Kopya" : "Cüzdanda bulundu"}${ageH !== null ? ` · ${ageH < 48 ? `${ageH.toFixed(1)} sa` : `${(ageH / 24).toFixed(1)} g`}` : ""}`,
       `Yatırılan: ${sol(v.invested)}`,
       `Değer: ${sol(v.value)}`,
-      `PnL: ${v.pnl >= 0 ? "+" : ""}${v.pnl.toFixed(4)} SOL (${pct(v.pnlPct)})`,
+      v.pnl === null ? "PnL: bilinmiyor (eski kısmi çekimler ölçülmedi)" : `PnL: ${v.pnl >= 0 ? "+" : ""}${v.pnl.toFixed(4)} SOL (${pct(v.pnlPct)})`,
+      ...(v.withdrawn ? [`Çekilen: ${v.withdrawn.toFixed(4)} SOL`] : []),
       `Fee: çekilen ${sol(v.feesOut)} · bekleyen ${sol(v.unclaimed)}`,
       v.inRange === null ? null : `Aralık: ${v.inRange ? "✅ içinde" : "⚠️ dışında"} (bin ${p.lowerBinId}…${p.upperBinId}, fiyat ${p.activeBinId})`,
       `Yönetim: ${MODE_TR[p.managementMode] ?? p.managementMode}`,

@@ -8,6 +8,8 @@ describe("live PnL counts fees taken out of the position", () => {
     expect(feesTakenOutLamports({ claimedFeeSol: "0.02", compoundedFeeSol: "0" })).toBe(20_000_000);
     expect(feesTakenOutLamports({ claimedFeeSol: "0.05", compoundedFeeSol: "0.03" })).toBe(20_000_000);
     expect(feesTakenOutLamports({ claimedFeeSol: null, compoundedFeeSol: null })).toBe(0);
+    // a leader's 50% partial remove took 0.25 SOL out: not a loss
+    expect(feesTakenOutLamports({ claimedFeeSol: "0", compoundedFeeSol: "0", withdrawnSol: "0.25" })).toBe(250_000_000);
   });
   it("Telegram case: 0.5 in, 0.5459 value + 0.02 claimed → TP 10% fires (it didn't without the claimed fees)", () => {
     const bins = distribute(545_900_000, -60, -1, "bid_ask", "y", 0);

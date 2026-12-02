@@ -325,6 +325,11 @@ export const positions = pgTable(
     claimedFeeSol: numeric("claimed_fee_sol", { precision: 30, scale: 9 }).notNull().default("0"),
     /** Part of claimed fees that went back into the position (already inside current value). */
     compoundedFeeSol: numeric("compounded_fee_sol", { precision: 30, scale: 9 }).notNull().default("0"),
+    /**
+     * Value (SOL) taken out of the position by partial removes / moves before it closed. Part of PnL:
+     * value + withdrawn + fees taken out − invested. NULL = unknown (positions from before this was tracked).
+     */
+    withdrawnSol: numeric("withdrawn_sol", { precision: 30, scale: 9 }).default("0"),
     /** Where it came from: copy (leader), panel / telegram (opened by us on request), wallet (found in the agent wallet). */
     origin: text("origin"),
     /** Per-position fee handling for positions we open on request: compound back in, or sell to SOL. */

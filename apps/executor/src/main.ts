@@ -11,6 +11,7 @@ import {
   createConnection,
   planCopy,
   dammRemoveShare,
+  dlmmPositionValueLamports,
   rebalanceFallbackSupported,
   readPassphraseFile,
   runService,
@@ -360,7 +361,15 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
     const tokenMint = action.mintY === WSOL_MINT ? action.mintX : action.mintX === WSOL_MINT ? action.mintY : null;
     const exits = plan.do === "remove" || plan.do === "close";
     const before = exits && tokenMint ? await l.builder.tokenBalance(tokenMint) : 0n;
+    // A partial remove or a move takes value out of a position that stays open: measure it, so PnL and
+    // TP/SL see "taken out", not "lost" (value + withdrawn + fees − invested).
+    const partial = (plan.do === "remove" || plan.do === "rebalance") && ours?.ourPosition && action.pool ? { pool: action.pool, position: ours.ourPosition } : null;
+    const valueBefore = partial ? await positionValueOf(l, action.protocol, partial.pool, partial.position).catch(() => null) : null;
     const { position: ourPosition, leftoverToken } = await executeLive(l, plan, action, ours, saveSig, config, log, ev.userId, progress);
+    if (partial && ours) {
+      const valueAfter = ourPosition ? await positionValueOf(l, action.protocol, partial.pool, ourPosition).catch(() => null) : 0;
+      await recordWithdrawn(db, ours.id, valueBefore === null || valueAfter === null ? null : Math.max(0, valueBefore - valueAfter));
+    }
     const fees = await totalFees(l, signatures);
     await db
       .update(schema.txs)
@@ -618,6 +627,20 @@ async function executeLiveInner(
     case "skip":
       return null;
   }
+}
+
+/** Position value in lamports at the current price (no fees): DLMM bins or the DAMM V2 withdraw quote. */
+async function positionValueOf(l: Live, protocol: string, pool: string, position: string): Promise<number> {
+  if (protocol === "damm_v2") return l.damm.positionValue(pool, position);
+  return dlmmPositionValueLamports(l.builder, pool, position);
+}
+
+/** Add what a partial remove / move took out; null = couldn't measure → this position's PnL becomes unknown. */
+async function recordWithdrawn(db: Db, positionId: string, lamports: number | null) {
+  await db
+    .update(schema.positions)
+    .set({ withdrawnSol: lamports === null ? null : sql`${schema.positions.withdrawnSol} + ${String(lamports / 1e9)}::numeric` })
+    .where(eq(schema.positions.id, positionId));
 }
 
 async function hasLiquidity(l: Live, pool: string, position: string) {
