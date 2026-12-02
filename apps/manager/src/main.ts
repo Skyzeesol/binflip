@@ -1,10 +1,12 @@
 import { Queue } from "bullmq";
 import { SmartLpIndexer } from "./smartLp.js";
+import { syncLedgers } from "./ledgerSync.js";
 import { Redis } from "ioredis";
 import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { PublicKey } from "@solana/web3.js";
 import {
   DlmmTxBuilder,
+  SolanaRpc,
   QUEUES,
   applyFlip,
   applyMove,
@@ -70,6 +72,7 @@ await runService("manager", async ({ config, log }) => {
   // Read-only: the owner key is irrelevant for price/position reads.
   const builder = new DlmmTxBuilder(createConnection(config.SOLANA_RPC_URL), PublicKey.default);
   const dryRun = config.mode === "dry_run";
+  const rpc = new SolanaRpc(config.SOLANA_RPC_URL, { retries: 3 });
 
   let running = false;
   let ticks = 0;
@@ -91,6 +94,8 @@ await runService("manager", async ({ config, log }) => {
         management,
         BigInt(config.COMPOUND_MIN_LAMPORTS),
       );
+      // Live: each position's real in / out / fees from its own transactions (portfolio numbers).
+      if (!dryRun) await syncLedgers(db, rpc, builder, log).catch((err) => log.warn({ err: (err as Error).message }, "ledger sync failed"));
     } catch (err) {
       log.error({ err: (err as Error).message }, "tick failed");
     } finally {

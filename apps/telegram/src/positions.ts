@@ -43,6 +43,13 @@ export function positionView(p: Pick<Pos, "currentValueSol" | "withdrawnSol" | "
   const value = Number(p.currentValueSol ?? 0);
   const invested = Number(p.depositedSol) / 1e9;
   const feesOut = Math.max(0, Number(p.claimedFeeSol ?? 0) - Number(p.compoundedFeeSol ?? 0));
+  // Chain ledger (the position's own transactions), when synced: same numbers as the panel and LP Agent.
+  const L = (p as { ledger?: { in: number; out: number; fee: number } | null }).ledger;
+  if (L && L.in > 0) {
+    const pnl = value + L.out / 1e9 + L.fee / 1e9 - L.in / 1e9;
+    const inRange = p.activeBinId === null || p.lowerBinId === null || p.upperBinId === null ? null : p.activeBinId >= p.lowerBinId && p.activeBinId <= p.upperBinId;
+    return { value, invested: L.in / 1e9, feesOut: L.fee / 1e9, unclaimed: Number(p.unclaimedFeeSol ?? 0), withdrawn: L.out / 1e9, pnl, pnlPct: (pnl / (L.in / 1e9)) * 100, inRange };
+  }
   const withdrawn = p.withdrawnSol === null ? null : Number(p.withdrawnSol ?? 0);
   const pnl = withdrawn === null ? null : value + withdrawn + feesOut - invested;
   const inRange = p.activeBinId === null || p.lowerBinId === null || p.upperBinId === null ? null : p.activeBinId >= p.lowerBinId && p.activeBinId <= p.upperBinId;

@@ -48,6 +48,14 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     return out;
   }
 
+  /** The chain ledger, once it covers the position's whole life (a closed one is synced after its close). */
+  function ledgerOf(p: Pos) {
+    const L = p.ledger;
+    if (!L) return null;
+    if (p.state === "CLOSED" && (!p.closedAt || L.at < p.closedAt.getTime())) return null;
+    return { in: L.in / 1e9, out: L.out / 1e9, fee: L.fee / 1e9 };
+  }
+
   function view(p: Pos, label: string | null, tok: Map<string, TokenInfo>, now = new Date()) {
     const invested = Number(p.depositedSol) / 1e9;
     const m = positionMetrics(
@@ -60,6 +68,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
         withdrawn: n(p.withdrawnSol),
         openedAt: p.openedAt ?? p.createdAt,
         closedAt: p.closedAt,
+        ledger: ledgerOf(p),
       },
       now,
     );
@@ -78,9 +87,8 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       strategy: p.strategy,
       managementMode: p.managementMode,
       token: tokenMint ? { mint: tokenMint, symbol: t?.symbol ?? null, icon: t?.icon ?? null, holders: t?.holders ?? null } : null,
-      invested,
       value: n(p.currentValueSol),
-      claimedFee: Number(p.claimedFeeSol),
+      claimedFee: p.ledger ? p.ledger.fee / 1e9 : Number(p.claimedFeeSol),
       unclaimedFee: n(p.unclaimedFeeSol),
       ...m,
       range: rangeVsPrice(p.lowerBinId, p.upperBinId, p.activeBinId, p.binStep),
@@ -94,12 +102,14 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
   }
 
   async function rows(userId: string, where: ReturnType<typeof and> | undefined) {
-    return db
+    const all = await db
       .select({ p: schema.positions, label: schema.leaders.label })
       .from(schema.positions)
       .leftJoin(schema.leaders, eq(schema.leaders.id, schema.positions.leaderId))
       .where(and(eq(schema.positions.userId, userId), where))
       .orderBy(desc(schema.positions.createdAt));
+    // Closed without ever holding liquidity on chain (unfunded / failed open): not a position (LP Agent lists none).
+    return all.filter(({ p }) => !(p.state === "CLOSED" && ledgerOf(p)?.in === 0));
   }
 
   const Query = z.object({

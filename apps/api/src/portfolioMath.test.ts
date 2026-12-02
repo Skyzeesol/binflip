@@ -10,7 +10,7 @@ describe("portfolio math (LP Agent definitions)", () => {
     expect(m.feePct).toBeCloseTo(6);
     expect(m.pnl).toBeCloseTo(0.8); // 10.5 + (0.4 - 0.1) - 10
     expect(m.pnlPct).toBeCloseTo(8);
-    expect(m.dpr).toBeCloseTo(3); // 6% over 2 days
+    expect(m.dpr).toBeCloseTo(4); // LP Agent: PnL 8% over 2 days
   });
 
   it("no value or no cost basis = no PnL", () => {
@@ -99,5 +99,21 @@ describe("chain summary (live)", () => {
     expect(s.totalProfit).toBeCloseTo(-0.112, 9);
     expect(s.feeEarned).toBeCloseTo(0.067, 9);
     expect(s.avgInvested).toBeCloseTo(5 / 4, 9);
+  });
+});
+
+describe("chain ledger metrics", () => {
+  const openedAt = new Date("2026-12-01T00:00:00Z");
+  it("closed: everything came out, PnL = out + fees − in (no fake −100%)", () => {
+    const m = positionMetrics({ invested: 0.5, value: 0, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0, openedAt, closedAt: new Date("2026-12-01T00:21:00Z"), ledger: { in: 1.0432, out: 1.0120, fee: 0.0286 } });
+    expect(m.invested).toBeCloseTo(1.0432, 9);
+    expect(m.totalFee).toBeCloseTo(0.0286, 9);
+    expect(m.pnl).toBeCloseTo(-0.0026, 9);
+    expect(m.dpr).toBeCloseTo((-0.0026 / 1.0432) * 100 / (21 / 1440), 6);
+  });
+  it("open: current value counts, unclaimed fees too", () => {
+    const m = positionMetrics({ invested: 0.5, value: 0.3, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0.001, openedAt, closedAt: null, ledger: { in: 0.5213, out: 0.23, fee: 0.0006 } }, new Date("2026-12-02T00:00:00Z"));
+    expect(m.pnl).toBeCloseTo(0.3 + 0.23 + 0.0006 - 0.5213, 9);
+    expect(m.totalFee).toBeCloseTo(0.0016, 9);
   });
 });

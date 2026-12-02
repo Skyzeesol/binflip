@@ -17,6 +17,12 @@ export interface PositionNumbers {
   withdrawn?: number | null;
   openedAt: Date | null;
   closedAt: Date | null;
+  /**
+   * Flows read from the position's own transactions (SOL): when given, they replace the fields above
+   * (LP Agent's numbers): invested = Σ in, fees = Σ claimed (+ unclaimed while open),
+   * PnL = value (0 once closed) + Σ out + Σ claimed − Σ in.
+   */
+  ledger?: { in: number; out: number; fee: number } | null;
 }
 
 export interface PositionMetrics {
@@ -25,13 +31,26 @@ export interface PositionMetrics {
   pnl: number | null;
   pnlPct: number | null;
   ageMs: number | null;
-  /** Daily percentage rate: fees as % of invested, per day. */
+  invested: number;
+  /** Daily percentage rate (LP Agent): PnL % per day held. */
   dpr: number | null;
 }
 
 const DAY = 86_400_000;
 
 export function positionMetrics(p: PositionNumbers, now = new Date()): PositionMetrics {
+  const end = p.closedAt ?? now;
+  const ageMs = p.openedAt ? Math.max(0, end.getTime() - p.openedAt.getTime()) : null;
+  const dprOf = (pnlPct: number | null) => (pnlPct !== null && ageMs !== null && ageMs > 0 ? pnlPct / Math.max(ageMs / DAY, 1 / 1440) : null);
+  if (p.ledger) {
+    const L = p.ledger;
+    const open = p.closedAt === null;
+    const totalFee = L.fee + (open ? p.unclaimedFee : 0);
+    const value = open ? p.value : 0;
+    const pnl = value === null || L.in <= 0 ? null : value + L.out + L.fee - L.in;
+    const pnlPct = pnl === null ? null : (pnl / L.in) * 100;
+    return { totalFee, feePct: L.in > 0 ? (totalFee / L.in) * 100 : null, pnl, pnlPct, ageMs, invested: L.in, dpr: dprOf(pnlPct) };
+  }
   const totalFee = p.claimedFee + p.unclaimedFee;
   const feePct = p.invested > 0 ? (totalFee / p.invested) * 100 : null;
   // Claimed fees that left the position are profit on top of its value; compounded ones are already in it.
@@ -39,10 +58,7 @@ export function positionMetrics(p: PositionNumbers, now = new Date()): PositionM
   const withdrawn = p.withdrawn === undefined ? 0 : p.withdrawn;
   const pnl = p.value === null || p.invested <= 0 || withdrawn === null ? null : p.value + withdrawn + (p.claimedFee - p.compoundedFee) - p.invested;
   const pnlPct = pnl === null ? null : (pnl / p.invested) * 100;
-  const end = p.closedAt ?? now;
-  const ageMs = p.openedAt ? Math.max(0, end.getTime() - p.openedAt.getTime()) : null;
-  const dpr = feePct !== null && ageMs !== null && ageMs > 0 ? feePct / Math.max(ageMs / DAY, 1 / 24) : null;
-  return { totalFee, feePct, pnl, pnlPct, ageMs, dpr };
+  return { totalFee, feePct, pnl, pnlPct, ageMs, invested: p.invested, dpr: dprOf(pnlPct) };
 }
 
 export interface Summary {
