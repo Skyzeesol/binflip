@@ -4,10 +4,13 @@ export const RPC_URL = process.env.RPC_URL || "https://api.mainnet-beta.solana.c
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let id = 0;
 export async function rpc(method, params) {
+  return rpcAt(RPC_URL, method, params);
+}
+export async function rpcAt(url, method, params) {
   let wait = 1000;
   for (;;) {
     try {
-      const res = await fetch(RPC_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }), signal: AbortSignal.timeout(30000) });
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }), signal: AbortSignal.timeout(30000) });
       if (res.status === 429 || res.status >= 500) throw new Error(`http ${res.status}`);
       const j = await res.json();
       if (j.error) {

@@ -17,7 +17,10 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
-import { rpc, sleep } from "./rpc.mjs";
+import { rpc, rpcAt, RPC_URL, sleep } from "./rpc.mjs";
+// The wallet's transactions can come from a separate (paid) RPC (WALLET_RPC_URL): the public RPC
+// served a stale signature list for ~16 h on 1-2 Dec without an error. Pool reads stay on RPC_URL.
+const walletRpc = (method, params) => rpcAt(process.env.WALLET_RPC_URL || RPC_URL, method, params);
 import { decodeMeteoraTx } from "../../packages/core/dist/meteora/decode.js";
 
 // Resolve SDKs through packages/core (research/ has no package.json of its own).
@@ -99,7 +102,7 @@ async function pollWallet(w) {
   for (let page = 0; page < 10; page++) {
     // First run: only a short look back, so live decisions are not stuck behind a backlog
     // (txs.mjs can fill any gap from a restart afterwards).
-    const batch = await rpc("getSignaturesForAddress", [w, { limit: until ? 1000 : 100, before, until }]);
+    const batch = await walletRpc("getSignaturesForAddress", [w, { limit: until ? 1000 : 100, before, until }]);
     sigs.push(...batch);
     if (batch.length < 1000 || !until) break; // first run: only the newest page
     before = batch.at(-1).signature;
@@ -111,7 +114,7 @@ async function pollWallet(w) {
     if (seen.has(s.signature)) { cursor.set(w, s.signature); continue; }
     let tx = null;
     for (let k = 0; k < 3 && !tx; k++) {
-      tx = await rpc("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
+      tx = await walletRpc("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
       if (!tx) await sleep(1000);
     }
     if (!tx || !tx.meta) {

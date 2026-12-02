@@ -72,6 +72,9 @@ await runService("mm", async ({ config, log }) => {
   if (config.mode === "live" && !wantLive) throw new Error("live mode without MM_LIVE=1: refusing (set MM_LIVE=1 to trade, or DRY_RUN=1 for shadow only)");
   if (wantLive && config.mode !== "live") throw new Error("MM_LIVE=1 needs DRY_RUN=0 and LIVE_CONFIRMED=1");
   const rpc = new SolanaRpc(config.SOLANA_RPC_URL, { retries: 6, timeoutMs: 20_000 });
+  // The leader's transactions can come from a separate (paid) RPC: the public one served a stale
+  // signature list for ~16 h on 1-2 Dec without an error. Pool reads stay on SOLANA_RPC_URL.
+  const leaderRpc = process.env.MM_LEADER_RPC_URL ? new SolanaRpc(process.env.MM_LEADER_RPC_URL, { retries: 6, timeoutMs: 20_000 }) : rpc;
   const shadow = new ShadowBook();
   // Independent scout (MM_SCOUT=1, shadow only): its own virtual positions, fed by the same pool reads.
   const scoutOn = process.env.MM_SCOUT === "1";
@@ -211,9 +214,9 @@ await runService("mm", async ({ config, log }) => {
 
   const feed = new LeaderFeed(
     {
-      getSignaturesForAddress: (a, o) => rpc.getSignaturesForAddress(a, o) as never,
-      getTransaction: (sig) => rpc.getTransaction(sig) as never,
-      health: async () => { await rpc.call("getSlot", [{ commitment: "confirmed" }]); },
+      getSignaturesForAddress: (a, o) => leaderRpc.getSignaturesForAddress(a, o) as never,
+      getTransaction: (sig) => leaderRpc.getTransaction(sig) as never,
+      health: async () => { await leaderRpc.call("getSlot", [{ commitment: "confirmed" }]); },
     },
     LEADER,
     path.join(OUT_DIR, "leader-feed.json"),
