@@ -50,13 +50,13 @@ export function summarizeExits(exits, obsById, solUsd) {
 }
 
 async function main() {
-  const [mmDir, recDir, fromIso, outDir] = process.argv.slice(2);
+  const [mmDir, recDir, fromIso, outDir, recLog] = process.argv.slice(2);
   const solUsd = Number(process.env.SOL_USD);
   if (!mmDir || !recDir || !fromIso || !outDir || !(solUsd > 0)) { console.error("usage: SOL_USD=<price> node scout_report.mjs <mm-data> <recorder> <fromISO> <out>"); process.exit(2); }
   const from = Date.parse(fromIso) / 1000;
   const { decodeMeteoraTx } = await import("../../packages/core/dist/meteora/decode.js");
   const { leaderEvents } = await import("../../apps/mm/dist/leaderEvents.js");
-  const { rankUniverse, SCOUT_RULES_V1 } = await import("../../apps/mm/dist/scout.js");
+  const { rankUniverse, SCOUT_RULES_V0, SCOUT_RULES_V1 } = await import("../../apps/mm/dist/scout.js");
   const LEADER = process.env.LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU";
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -81,6 +81,11 @@ async function main() {
   const hours = [];
   for (let t = Math.floor(from / 3600) * 3600; t < Date.now() / 1000; t += 3600) hours.push(new Date(t * 1000).toISOString().slice(0, 13));
   const gapHours = hours.filter((h) => !perHour.get(h));
+  // recorder health (optional log): an hour with no "stats" line = recorder down; with stats but no tx =
+  // the recorder ran but saw no leader tx (leader idle, or the wallet RPC served a stale list)
+  const aliveHours = new Set();
+  if (recLog && fs.existsSync(recLog)) for (const line of fs.readFileSync(recLog, "utf8").split("\n")) { const m = /^(\d{4}-\d{2}-\d{2}T\d{2}):\d{2}:\d{2}\.\d+Z stats /.exec(line); if (m) aliveHours.add(m[1]); }
+  const gapKinds = gapHours.map((h) => ({ hour: h, kind: !recLog ? "unknown" : aliveHours.has(h) ? "recorder_alive_no_tx" : "recorder_down" }));
 
   // candidate tables (one per decision, every ~2 min; several GB unpacked): pass 1 reads only their
   // times, pass 2 keeps only the newest table before each open (memory)
@@ -112,13 +117,18 @@ async function main() {
     if (!r0) { opensOut.push({ ...row, status: "pool_not_in_universe", tableAgeSec: Math.floor(o.t / 1000) - tb.t }); continue; }
     const pools = j.rows.map((r) => ({ a: r[ci("pool")], n: r[ci("name")], y: "So11111111111111111111111111111111111111112", bs: r[ci("binStep")], tvl: r[ci("tvl")], c: r[ci("created")], v: r[ci("volume")], f: r[ci("fees")], ftr: r[ci("feeTvl")], mc: r[ci("mcap")] }));
     // the table only holds what the scout fetched; its rows all passed through rankUniverse (SOL-Y is a v0 reason too)
-    const v1 = rankUniverse(pools.filter((p, i) => !(j.rows[i][ci("reasons")] ?? []).includes("sol_not_y")), j.t * 1000, { held: new Set(), lastExitMs: new Map() }, SCOUT_RULES_V1);
+    // both variants recomputed under the SAME conditions: rules only, no held pools, no cooldowns
+    const solPools = pools.filter((p, i) => !(j.rows[i][ci("reasons")] ?? []).includes("sol_not_y"));
+    const v0 = rankUniverse(solPools, j.t * 1000, { held: new Set(), lastExitMs: new Map() }, SCOUT_RULES_V0);
+    const v1 = rankUniverse(solPools, j.t * 1000, { held: new Set(), lastExitMs: new Map() }, SCOUT_RULES_V1);
+    const me0 = v0.find((c) => c.pool === o.pool);
     const me1 = v1.find((c) => c.pool === o.pool);
     opensOut.push({
       ...row, status: "matched", tableAgeSec: Math.floor(o.t / 1000) - tb.t, pair: r0[ci("name")],
-      v0Eligible: r0[ci("eligible")] === 1, v0Rank: r0[ci("rank")], v0Reasons: (r0[ci("reasons")] ?? []).join("|"),
+      v0Eligible: me0?.eligible ?? false, v0Rank: me0?.rank ?? null, v0Reasons: (me0?.reasons ?? ["sol_not_y"]).join("|"),
       v1Eligible: me1?.eligible ?? false, v1Rank: me1?.rank ?? null, v1Reasons: (me1?.reasons ?? ["sol_not_y"]).join("|"),
-      v0Eligibles: j.rows.filter((r) => r[ci("eligible")] === 1).length, v1Eligibles: v1.filter((c) => c.eligible).length,
+      v0RecordedEligible: r0[ci("eligible")] === 1, v0RecordedRank: r0[ci("rank")], // as the running v0 saw it (with its held pools / cooldowns)
+      v0Eligibles: v0.filter((c) => c.eligible).length, v1Eligibles: v1.filter((c) => c.eligible).length,
     });
   }
   const m = opensOut.filter((x) => x.status === "matched");
@@ -128,6 +138,7 @@ async function main() {
     recoveredByV1: m.filter((x) => x.v1Eligible && !x.v0Eligible).length, lostByV1: m.filter((x) => !x.v1Eligible && x.v0Eligible).length,
     v0Top3: m.filter((x) => x.v0Rank != null && x.v0Rank <= 3).length, v1Top3: m.filter((x) => x.v1Rank != null && x.v1Rank <= 3).length,
     v0Top10: m.filter((x) => x.v0Rank != null && x.v0Rank <= 10).length, v1Top10: m.filter((x) => x.v1Rank != null && x.v1Rank <= 10).length,
+    v0RecordedEligible: m.filter((x) => x.v0RecordedEligible).length,
     v1RejectReasons: m.filter((x) => !x.v1Eligible).reduce((acc, x) => { for (const r of x.v1Reasons.split("|")) acc[r] = (acc[r] ?? 0) + 1; return acc; }, {}),
   };
 
@@ -150,7 +161,24 @@ async function main() {
     variants[kind] = { decisions: recs.filter((r) => r.kind === "decision").length, opened: opened.size, ...summarizeExits(exits, obsById, solUsd) };
   }
 
-  const report = { generatedAt: new Date().toISOString(), from: fromIso, solUsd, lotSol: LOT_SOL, coverage: { hours: hours.length, gapHours: gapHours.length, gapHourList: gapHours }, selection, variants: Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, { ...v, rows: undefined }])) };
+  // what the RUNNING variants actually did (their own held pools, cooldowns and 3 slots): a virtual
+  // position in the leader's pool opened within 10 min after his open (or already held at that moment)
+  const actual = {};
+  for (const kind of ["scout", "scout-v1"]) {
+    const recs = readKind(kind);
+    const opensV = recs.filter((r) => r.kind === "open").map((r) => ({ pool: r.p.pool, t: r.t }));
+    const exitsV = recs.filter((r) => r.kind === "exit");
+    const heldAt = (pool, t) => opensV.some((o) => o.pool === pool && o.t <= t && !exitsV.some((e) => e.pool === pool && e.t >= o.t && e.t <= t));
+    let openedAfter = 0, heldAlready = 0;
+    for (const o of opens) {
+      const ts = Math.floor(o.t / 1000);
+      if (heldAt(o.pool, ts)) heldAlready++;
+      else if (opensV.some((v) => v.pool === o.pool && v.t > ts && v.t <= ts + 600)) openedAfter++;
+    }
+    actual[kind] = { leaderOpens: opens.length, heldAlready, openedWithin10min: openedAfter, caught: heldAlready + openedAfter };
+  }
+  selection.actual = actual;
+  const report = { generatedAt: new Date().toISOString(), from: fromIso, solUsd, lotSol: LOT_SOL, coverage: { hours: hours.length, gapHours: gapHours.length, gapHourList: gapHours, gapKinds, recorderLog: recLog ?? null }, selection, variants: Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, { ...v, rows: undefined }])) };
   fs.writeFileSync(path.join(outDir, "scout_report.json"), JSON.stringify(report, null, 1));
   fs.writeFileSync(path.join(outDir, "leader_opens.json"), JSON.stringify(opensOut, null, 1));
   fs.writeFileSync(path.join(outDir, "virtual_positions.json"), JSON.stringify(Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, v.rows])), null, 1));
@@ -158,11 +186,16 @@ async function main() {
   const pct = (a, b) => (b ? `${a}/${b} (%${((100 * a) / b).toFixed(0)})` : "-");
   const md = [
     `# Scout v0 / v1 ara raporu (${report.generatedAt.slice(0, 16)}Z, başlangıç ${fromIso})`, "",
-    `Kayıt aracı arşivinde işlem olmayan saat: ${gapHours.length}/${hours.length} (lider akışı boşlukları). SOL = ${solUsd} $ (fee tahmini için).`, "",
+    `Kayıt aracı arşivinde işlem olmayan saat: ${gapHours.length}/${hours.length}: kayıt aracı kapalı ${gapKinds.filter((g) => g.kind === "recorder_down").length}, çalışıyor ama işlem görmedi ${gapKinds.filter((g) => g.kind === "recorder_alive_no_tx").length}${recLog ? "" : " (sağlık logu verilmedi)"}. SOL = ${solUsd} $ (fee tahmini için).`, "",
     "## İlginç'in yeni açılışları", "",
     `- Açılış: ${s.leaderOpens}; aday tablosuyla eşleşen ${s.matched}; 5 dk içinde tablo yok ${s.noTable}; havuz Scout'un listesinde yok ${s.notInUniverse}`,
-    `- Uygun bulunan: v0 ${pct(s.v0Eligible, s.matched)}, v1 ${pct(s.v1Eligible, s.matched)}; v1'in geri kazandığı ${s.recoveredByV1}, v1'in kaybettiği ${s.lostByV1}`,
-    `- İlk üçte: v0 ${pct(s.v0Top3, s.matched)}, v1 ${pct(s.v1Top3, s.matched)}; ilk onda: v0 ${pct(s.v0Top10, s.matched)}, v1 ${pct(s.v1Top10, s.matched)}`,
+    `- Aynı koşullarda (sadece kurallar; açık havuz ve bekleme süresi yok, iki sürüm için aynı):`,
+    `  - Uygun bulunan: v0 ${pct(s.v0Eligible, s.matched)}, v1 ${pct(s.v1Eligible, s.matched)}; v1'in geri kazandığı ${s.recoveredByV1}, kaybettiği ${s.lostByV1}`,
+    `  - İlk üçte, görünen açılışlar içinde (sıralama): v0 ${pct(s.v0Top3, s.matched)}, v1 ${pct(s.v1Top3, s.matched)}`,
+    `  - İlk üçte, bütün açılışlar içinde (tarama kapsamı dahil): v0 ${pct(s.v0Top3, s.leaderOpens)}, v1 ${pct(s.v1Top3, s.leaderOpens)}`,
+    `  - İlk onda: v0 ${pct(s.v0Top10, s.matched)}, v1 ${pct(s.v1Top10, s.matched)}`,
+    `- Çalışan v0'ın kendi kaydına göre uygun (açık havuzları ve bekleme süreleriyle): ${pct(s.v0RecordedEligible, s.matched)}`,
+    `- Çalışan sürümlerin gerçek kararları (liderin havuzunda o anda sanal pozisyon vardı ya da 10 dk içinde açtı): v0 ${pct(s.actual.scout.caught, s.leaderOpens)}, v1 ${pct(s.actual["scout-v1"].caught, s.leaderOpens)}`,
     `- v1'in reddettiği İlginç açılışlarının nedenleri: ${JSON.stringify(s.v1RejectReasons)}`, "",
     "## Sanal pozisyonlar (pencerede açılıp kapananlar)", "",
     "| | Karar | Açılan | Kapanan | Envanter sonucu (SOL) | Maliyet (SOL) | Tahmini fee (SOL) | Tahmini net (SOL) | Pozisyon başına net (lotun %'si) | Kârlı | Medyan tutma (dk) |",
