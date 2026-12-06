@@ -83,9 +83,18 @@ async function main() {
   const gapHours = hours.filter((h) => !perHour.get(h));
   // recorder health (optional log): an hour with no "stats" line = recorder down; with stats but no tx =
   // the recorder ran but saw no leader tx (leader idle, or the wallet RPC served a stale list)
-  const aliveHours = new Set();
-  if (recLog && fs.existsSync(recLog)) for (const line of fs.readFileSync(recLog, "utf8").split("\n")) { const m = /^(\d{4}-\d{2}-\d{2}T\d{2}):\d{2}:\d{2}\.\d+Z stats /.exec(line); if (m) aliveHours.add(m[1]); }
-  const gapKinds = gapHours.map((h) => ({ hour: h, kind: !recLog ? "unknown" : aliveHours.has(h) ? "recorder_alive_no_tx" : "recorder_down" }));
+  // a stats line alone does not prove the wallet feed worked (it kept printing while Helius answered
+  // 429): an hour whose cumulative error counter rose is a feed failure, not an idle leader
+  const aliveHours = new Set(), errHours = new Set();
+  let lastErr = null;
+  if (recLog && fs.existsSync(recLog)) for (const line of fs.readFileSync(recLog, "utf8").split("\n")) {
+    const m = /^(\d{4}-\d{2}-\d{2}T\d{2}):\d{2}:\d{2}\.\d+Z stats (\{.*\})/.exec(line); if (!m) continue;
+    aliveHours.add(m[1]);
+    let e = null; try { e = JSON.parse(m[2]).errors; } catch {}
+    if (e != null && lastErr != null && e > lastErr) errHours.add(m[1]);
+    if (e != null) lastErr = e; // a restart resets the counter: a drop is not an error
+  }
+  const gapKinds = gapHours.map((h) => ({ hour: h, kind: !recLog ? "unknown" : !aliveHours.has(h) ? "recorder_down" : errHours.has(h) ? "recorder_alive_feed_errors" : "recorder_alive_no_tx_no_errors" }));
 
   // candidate tables (one per decision, every ~2 min; several GB unpacked): pass 1 reads only their
   // times, pass 2 keeps only the newest table before each open (memory)
@@ -186,7 +195,7 @@ async function main() {
   const pct = (a, b) => (b ? `${a}/${b} (%${((100 * a) / b).toFixed(0)})` : "-");
   const md = [
     `# Scout v0 / v1 ara raporu (${report.generatedAt.slice(0, 16)}Z, başlangıç ${fromIso})`, "",
-    `Kayıt aracı arşivinde işlem olmayan saat: ${gapHours.length}/${hours.length}: kayıt aracı kapalı ${gapKinds.filter((g) => g.kind === "recorder_down").length}, çalışıyor ama işlem görmedi ${gapKinds.filter((g) => g.kind === "recorder_alive_no_tx").length}${recLog ? "" : " (sağlık logu verilmedi)"}. SOL = ${solUsd} $ (fee tahmini için).`, "",
+    `Kayıt aracı arşivinde işlem olmayan saat: ${gapHours.length}/${hours.length}: kayıt aracı kapalı ${gapKinds.filter((g) => g.kind === "recorder_down").length}, çalışıyor ama okuma hatası var ${gapKinds.filter((g) => g.kind === "recorder_alive_feed_errors").length}, çalışıyor ve hata yok (lider sessiz olabilir) ${gapKinds.filter((g) => g.kind === "recorder_alive_no_tx_no_errors").length}${recLog ? "" : " (sağlık logu verilmedi)"}. SOL = ${solUsd} $ (fee tahmini için).`, "",
     "## İlginç'in yeni açılışları", "",
     `- Açılış: ${s.leaderOpens}; aday tablosuyla eşleşen ${s.matched}; 5 dk içinde tablo yok ${s.noTable}; havuz Scout'un listesinde yok ${s.notInUniverse}`,
     `- Aynı koşullarda (sadece kurallar; açık havuz ve bekleme süresi yok, iki sürüm için aynı):`,
