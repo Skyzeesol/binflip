@@ -1,0 +1,130 @@
+{
+ "generatedAt": "2026-12-06T10:22:21.045Z",
+ "from": "2026-12-02T09:09:00Z",
+ "solUsd": 59.151,
+ "lotSol": 0.1,
+ "coverage": {
+  "hours": 98,
+  "gapHours": 9,
+  "gapHourList": [
+   "2026-12-02T09",
+   "2026-12-04T12",
+   "2026-12-04T13",
+   "2026-12-06T02",
+   "2026-12-06T03",
+   "2026-12-06T04",
+   "2026-12-06T05",
+   "2026-12-06T06",
+   "2026-12-06T07"
+  ],
+  "gapKinds": [
+   {
+    "hour": "2026-12-02T09",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-04T12",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-04T13",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-06T02",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-06T03",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-06T04",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-06T05",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-06T06",
+    "kind": "recorder_alive_no_tx"
+   },
+   {
+    "hour": "2026-12-06T07",
+    "kind": "recorder_alive_no_tx"
+   }
+  ],
+  "recorderLog": "/home/claude/ilginc/recorder.log"
+ },
+ "selection": {
+  "leaderOpens": 304,
+  "matched": 214,
+  "noTable": 0,
+  "notInUniverse": 90,
+  "v0Eligible": 83,
+  "v1Eligible": 173,
+  "recoveredByV1": 90,
+  "lostByV1": 0,
+  "v0Top3": 42,
+  "v1Top3": 65,
+  "v0Top10": 64,
+  "v1Top10": 88,
+  "v0RecordedEligible": 53,
+  "v1RejectReasons": {
+   "tvl_low": 29,
+   "bin_step_300": 11,
+   "bin_step_30": 3,
+   "bin_step_5": 6,
+   "sol_not_y": 3
+  },
+  "actual": {
+   "scout": {
+    "leaderOpens": 304,
+    "heldAlready": 26,
+    "openedWithin10min": 13,
+    "caught": 39
+   },
+   "scout-v1": {
+    "leaderOpens": 304,
+    "heldAlready": 50,
+    "openedWithin10min": 12,
+    "caught": 62
+   }
+  }
+ },
+ "variants": {
+  "scout": {
+   "decisions": 2917,
+   "opened": 307,
+   "closed": 304,
+   "invSol": -3.30496,
+   "costSol": 0.39849,
+   "feeEstSol": 0.1054,
+   "netEstSol": -3.59804,
+   "netEstPctOfLotPerPosition": -11.84,
+   "winners": 0,
+   "medianHeldMin": 28,
+   "byReason": {
+    "fee_rate_drop": 295,
+    "max_hold": 9
+   }
+  },
+  "scout-v1": {
+   "decisions": 2917,
+   "opened": 312,
+   "closed": 309,
+   "invSol": -5.05272,
+   "costSol": 0.43484,
+   "feeEstSol": 0.18885,
+   "netEstSol": -5.29871,
+   "netEstPctOfLotPerPosition": -17.15,
+   "winners": 0,
+   "medianHeldMin": 26,
+   "byReason": {
+    "fee_rate_drop": 305,
+    "max_hold": 4
+   }
+  }
+ }
+}
