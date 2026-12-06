@@ -82,13 +82,23 @@ async function main() {
   for (let t = Math.floor(from / 3600) * 3600; t < Date.now() / 1000; t += 3600) hours.push(new Date(t * 1000).toISOString().slice(0, 13));
   const gapHours = hours.filter((h) => !perHour.get(h));
 
-  // candidate tables (written once per decision, every ~2 min)
+  // candidate tables (one per decision, every ~2 min; several GB unpacked): pass 1 reads only their
+  // times, pass 2 keeps only the newest table before each open (memory)
+  const tFiles = fs.readdirSync(mmDir).filter((f) => f.startsWith("scout-universe.") && f.endsWith(".jsonl.gz")).sort();
+  const times = [];
+  for (const f of tFiles) for await (const line of gzLines(path.join(mmDir, f))) {
+    const m = /"t":(\d+)/.exec(line.slice(0, 30)); if (m && Number(m[1]) >= from - 600) times.push(Number(m[1]));
+  }
+  times.sort((a, b) => a - b);
+  const want = new Set();
+  for (const o of opens) {
+    const ts = Math.floor(o.t / 1000); let lo = 0, hi = times.length - 1, best = -1;
+    while (lo <= hi) { const k = (lo + hi) >> 1; if (times[k] <= ts) { best = k; lo = k + 1; } else hi = k - 1; }
+    if (best >= 0 && ts - times[best] <= 300) want.add(times[best]);
+  }
   const tables = [];
-  for (const f of fs.readdirSync(mmDir).filter((f) => f.startsWith("scout-universe.") && f.endsWith(".jsonl.gz")).sort()) {
-    for await (const line of gzLines(path.join(mmDir, f))) {
-      const m = /"t":(\d+)/.exec(line.slice(0, 30)); if (!m || Number(m[1]) < from - 600) continue;
-      tables.push({ t: Number(m[1]), line });
-    }
+  for (const f of tFiles) for await (const line of gzLines(path.join(mmDir, f))) {
+    const m = /"t":(\d+)/.exec(line.slice(0, 30)); if (m && want.has(Number(m[1]))) tables.push({ t: Number(m[1]), line });
   }
   tables.sort((a, b) => a.t - b.t);
   const findTable = (tSec) => { let lo = 0, hi = tables.length - 1, best = -1; while (lo <= hi) { const k = (lo + hi) >> 1; if (tables[k].t <= tSec) { best = k; lo = k + 1; } else hi = k - 1; } return best >= 0 && tSec - tables[best].t <= 300 ? tables[best] : null; };
