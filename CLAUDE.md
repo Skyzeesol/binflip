@@ -568,3 +568,10 @@ Kullanıcı: "dry run geçmişini silelim, artık live kalacak sadece". CLI `dat
 ## 32. SkySpeedBot adı (29 Kasım 2026)
 
 Kullanıcı: İlginç (BviQ) market-making motorunun adı **SkySpeedBot** (eski konuşma adı "Meridian"; repoda hiç geçmiyordu). Raporlarda, belgelerde ve konuşmalarda bu ad kullanılır. Kodda (`apps/mm`, `@binflip/mm`), Docker projesinde (`binflip-mm`), sunucu klasörlerinde (`~/binflip-mm`, `mm-data`, tmux `mm`) ve ayarlarda (`MM_*`) kısaltma `mm` kalır; bunları değiştirmek pilotun durdurulup yeniden kurulmasını ve ileri testin kayıt yollarının değişmesini gerektirir, ayrı bir kararla yapılır.
+
+## 33. İlginç cüzdan değiştirdi (8 Aralık 2026)
+
+- 7 Aralık 21:42–21:43 UTC'de operatör iki bot cüzdanını da yeniledi (İbrahim tarafı da aynı saati bildirdi): **BviQ… → 9BeSxFxjzrp7aMqWNYDavpMicPqCBaJWatknUkhPQoP2**, **HGhR… → AhWZfMBsTagFgscRfv9fLZZEzEhbM7uo2jwJVq9eXhVQ**. Eski cüzdanlar açık pozisyonlarını kapatıp SOL'ü sabit ara adreslerden (BviQ için `GcEZcx…`, HGhR için `3vc8Ym…`) yenilerine aktardı. Ara adresler geçişler arasında değişmiyor; `research/ilginc/rotation_watch.mjs` bunları izleyip motor kurallarıyla işlem yapan yeni hedefi bulur. 3vc8Ym… ayrıca `Fce8z5x7xB8jyZt7oB5aUZDgLVLGPzTdhtLhte3G5wxf`'ye 29,7 SOL gönderdi (8 Ara 21:40, ilk açılışını yaptı); üçüncü bot olabilir, izleniyor.
+- Yeni cüzdanlar aynı motor: genişlik `round(100/bin_step)`, taşıma çoğunlukla 2 bin dışarıda, yeni aralık aktif binin 1 bin yanında, lot 1/7 SOL. Açılış `initialize_position + add_liquidity_by_strategy2` ile (BviQ `initialize_position2 + rebalance_liquidity` kullanıyordu); pilotun okuyucusu ikisini de tanıyor.
+- Pilot 8 Aralık 21:50'de kullanıcı tarafından `MM_LEADER=9BeSx…` ile yeniden başlatıldı (eski `leader-feed.json` kenara alındı); 21:53'te ilk kopyayı açtı. Kayıt aracı ve gölge servis sunucu oturumu tarafından yeni cüzdanlara geçiriliyor.
+- `mm/multi-leader` dalı (canlıda değil): `MM_LEADERS=a,b` ile birden çok cüzdan; feed durum dosyası hangi cüzdana ait olduğunu tutar, başka cüzdanın dosyası kullanılmaz (lider değiştirirken elle silmek gerekmez).
