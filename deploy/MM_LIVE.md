@@ -123,6 +123,7 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 - **Birden çok cüzdan (en fazla 4):** `MM_LEADERS=<adres1>,<adres2>`; `MM_LEADER` satırı silinir (ikisi birlikte olursa servis başlamaz).
 - Her cüzdanın kaldığı yer ayrı dosyada tutulur: ilki `mm-data/leader-feed.json`, diğerleri `mm-data/leader-feed.<adresin ilk 8 harfi>.json`. Dosya içinde hangi cüzdana ait olduğu yazar; başka bir cüzdanın dosyası kullanılmaz (`.bak` olarak saklanır, o cüzdan "şu andan itibaren" izlenir). Bu yüzden cüzdan değiştirirken dosyayı elle silmek gerekmez.
 - Açık pozisyon limiti (`MM_MAX_POSITIONS`) ve SOL bütçesi tüm cüzdanlar için ortaktır.
+- Birden çok cüzdan izlenirken aynı havuzda en fazla bir pozisyonumuz olur (`open_skipped:same_pool`). Operatörün iki cüzdanı çoğunlukla aynı havuza aynı saniyede giriyor (8 Aralık: 9BeSx'in 63 açılışının 28'inde AhWZf de 0–2 sn içinde aynı havuzu açtı; AhWZf'nin girdiği 20 havuzun hepsi 9BeSx'te de var). Yani ikinci cüzdanı izlemek yeni havuz getirmez; asıl değeri, cüzdanlardan biri durduğunda diğerinden devam edebilmek.
 - Yeni açılışlar, izlenen **bütün** cüzdanlar okunabildiğinde açılır: biri okunamazsa onun kapanışları görülemeyeceği için yeni açılış durur (`stale_data`), açık pozisyonlar yönetilmeye devam eder.
 - Değişiklikten sonra servis bot boştayken yeniden başlatılır (`up -d --force-recreate mm`); başlangıç satırında `leaders` listesi görünür.
 

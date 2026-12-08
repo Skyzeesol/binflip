@@ -172,6 +172,23 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     expect(kinds(s.records)).toEqual(["open_skipped:max_positions", "open"]);
   });
 
+  it("several leaders (onePerPool): the second wallet's open in a pool we already hold or are opening is skipped", async () => {
+    const s = setup({ maxPositions: 3 });
+    (s.mm as unknown as { opts: { onePerPool: boolean } }).opts.onePerPool = true;
+    s.holdAll({ poolInfo: true });
+    const a = s.mm.onLeaderOpen({ leaderPosition: "A1", pool: "P", t: 0 }); // wallet A
+    const b = s.mm.onLeaderOpen({ leaderPosition: "B1", pool: "P", t: 0 }); // wallet B, same pool, same second
+    const c = s.mm.onLeaderOpen({ leaderPosition: "B2", pool: "Q", t: 0 }); // another pool: allowed
+    await tick();
+    s.gates.poolInfo.forEach((g) => g.open());
+    await Promise.all([a, b, c]);
+    expect(s.calls.open).toBe(2); // A1 (pool P) and B2 (pool Q) were built
+    expect(s.records.filter((r) => r.kind === "open_skipped")).toEqual([expect.objectContaining({ leaderPosition: "B1", reason: "same_pool" })]);
+    s.holdAll({ poolInfo: false });
+    await s.mm.onLeaderOpen({ leaderPosition: "B3", pool: "P", t: 1 }); // P is still held
+    expect(kinds(s.records).at(-1)).toBe("open_skipped:same_pool");
+  });
+
   it("a duplicate open signal for the same leader position opens once", async () => {
     const s = setup();
     s.holdAll({ poolInfo: true });

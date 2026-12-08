@@ -114,6 +114,7 @@ await runService("mm", async ({ config, log }) => {
     live = new LiveMm(new DlmmTxBuilder(conn, owner), new TxSender(conn, signer), owner, {
       lotLamports: cfg.lotLamports,
       maxPositions: cfg.maxPositions,
+      onePerPool: LEADERS.length > 1, // the operator's wallets open the same pool within seconds
       reserveLamports: cfg.reserveLamports,
       slippageBins: cfg.slippageBins,
       priorityMicroLamports: cfg.priorityMicroLamports,
