@@ -115,6 +115,17 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 | `sell_waiting_balance` | Satılacak token var ama cüzdan şimdilik 0 gösteriyor; tekrar denenir |
 | `leader_position_gone` | Liderin pozisyonu zincirde yok: lider kapatmış sayıldı (kaçırılan kapanış güvencesi) |
 
+## Lider cüzdanı değiştirmek / birden çok cüzdan izlemek
+
+İlginç'in operatörü aynı anda iki bot cüzdanı kullanıyor ve zaman zaman yenilerine geçiyor (7 Aralık: BviQ → 9BeSx, HGhR → AhWZf). Yeni cüzdanları bulmak için `research/ilginc/rotation_watch.mjs` kullanılır.
+
+- **Tek cüzdan:** `.env.mm` içinde `MM_LEADER=<adres>`.
+- **Birden çok cüzdan (en fazla 4):** `MM_LEADERS=<adres1>,<adres2>`; `MM_LEADER` satırı silinir (ikisi birlikte olursa servis başlamaz).
+- Her cüzdanın kaldığı yer ayrı dosyada tutulur: ilki `mm-data/leader-feed.json`, diğerleri `mm-data/leader-feed.<adresin ilk 8 harfi>.json`. Dosya içinde hangi cüzdana ait olduğu yazar; başka bir cüzdanın dosyası kullanılmaz (`.bak` olarak saklanır, o cüzdan "şu andan itibaren" izlenir). Bu yüzden cüzdan değiştirirken dosyayı elle silmek gerekmez.
+- Açık pozisyon limiti (`MM_MAX_POSITIONS`) ve SOL bütçesi tüm cüzdanlar için ortaktır.
+- Yeni açılışlar, izlenen **bütün** cüzdanlar okunabildiğinde açılır: biri okunamazsa onun kapanışları görülemeyeceği için yeni açılış durur (`stale_data`), açık pozisyonlar yönetilmeye devam eder.
+- Değişiklikten sonra servis bot boştayken yeniden başlatılır (`up -d --force-recreate mm`); başlangıç satırında `leaders` listesi görünür.
+
 ## Durdurma
 
 | Ne istiyorsun | Komut |

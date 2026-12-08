@@ -22,7 +22,7 @@ import { AccountWatcher } from "./accountWatcher.js";
 import { LiveMm } from "./live.js";
 import { serviceTick } from "./tick.js";
 import { leaderEvents, liveOpenAllowed } from "./leaderEvents.js";
-import { LeaderFeed } from "./leaderFeed.js";
+import { LeaderFeed, feedStateFile, pollAll } from "./leaderFeed.js";
 import { SlotGate } from "./slotGate.js";
 import { parseMmConfig, type MmConfig } from "./config.js";
 import { WriterLock, pruneJsonl } from "./writerLock.js";
@@ -47,7 +47,7 @@ try {
   console.error((err as Error).message);
   process.exit(78); // EX_CONFIG: like Binflip's config gate, before anything can trade
 }
-const LEADER = cfg.leader;
+const LEADERS = cfg.leaders;
 const TICK_MS = cfg.tickMs;
 const TX_POLL_MS = cfg.txPollMs;
 const OUT_DIR = cfg.outDir;
@@ -185,7 +185,7 @@ await runService("mm", async ({ config, log }) => {
   // ── leader transactions ─────────────────────────────────────────────────────
   // Durable feed (cursor + replay guard persisted; paged history; unreadable txs parked and
   // retried without blocking) → leaderEvents (strict open matching) → shadow book + live.
-  async function handleTx(tx: RawTransaction, info: { signature: string; slot: number; late: boolean }): Promise<void> {
+  async function handleTx(tx: RawTransaction, info: { signature: string; slot: number; late: boolean }, LEADER: string): Promise<void> {
     if ((tx.meta as { err?: unknown } | null)?.err) return;
     const blockTime = (tx as { blockTime?: number | null }).blockTime ?? undefined;
     const t = blockTime ?? Math.floor(Date.now() / 1000); // shadow scoring only; live opens need a real block time
@@ -199,42 +199,47 @@ await runService("mm", async ({ config, log }) => {
         await live?.onLeaderClose(ev.position); // persists the close intent before returning
         const closed = shadow.onClose(ev.position, t);
         if (closed) {
-          write("leader", { t, sig: info.signature, kind: "close", position: ev.position });
+          write("leader", { t, sig: info.signature, leader: LEADERS.length > 1 ? LEADER : undefined, kind: "close", position: ev.position });
           write("exits", { sig: info.signature, ...closed.exit });
         }
       } else if (!shadow.has(ev.position)) {
         const bs = await binStepOf(ev.pool);
         if (!bs) continue;
-        write("leader", { t, sig: info.signature, kind: "open", position: ev.position, pool: ev.pool, binStep: bs, lower: ev.lower, width: ev.width, side: ev.side, amountX: ev.amountX.toString(), amountY: ev.amountY.toString(), blockTime: blockTime ?? null, late: info.late || undefined });
+        write("leader", { t, sig: info.signature, leader: LEADERS.length > 1 ? LEADER : undefined, kind: "open", position: ev.position, pool: ev.pool, binStep: bs, lower: ev.lower, width: ev.width, side: ev.side, amountX: ev.amountX.toString(), amountY: ev.amountY.toString(), blockTime: blockTime ?? null, late: info.late || undefined });
         if (ev.side === "sol" || ev.side === "token") shadow.onOpen({ position: ev.position, pool: ev.pool, binStep: bs, range: { lower: ev.lower, upper: ev.lower + ev.width - 1, side: ev.side }, t, slot: tx.slot });
         if (live && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime! });
       }
     }
   }
 
-  const feed = new LeaderFeed(
+  // One durable feed per followed wallet, each with its own state file (feedStateFile). Positions
+  // are keyed by the leader's position address, which is unique across wallets, so the shadow book
+  // and the live engine need no change.
+  const feeds = LEADERS.map((LEADER, i) => new LeaderFeed(
     {
       getSignaturesForAddress: (a, o) => leaderRpc.getSignaturesForAddress(a, o) as never,
       getTransaction: (sig) => leaderRpc.getTransaction(sig) as never,
       health: async () => { await leaderRpc.call("getSlot", [{ commitment: "confirmed" }]); },
     },
     LEADER,
-    path.join(OUT_DIR, "leader-feed.json"),
-    (tx, info) => handleTx(tx as unknown as RawTransaction, info),
+    feedStateFile(OUT_DIR, LEADERS, i),
+    (tx, info) => handleTx(tx as unknown as RawTransaction, info, LEADER),
     {
       onUnreadable: (signature, tries) => {
-        log.warn({ signature, tries }, "leader tx never became readable; reconciling copied positions from chain");
-        write("skipped", { t: Math.floor(Date.now() / 1000), signature, tries });
+        log.warn({ leader: LEADER, signature, tries }, "leader tx never became readable; reconciling copied positions from chain");
+        write("skipped", { t: Math.floor(Date.now() / 1000), leader: LEADER, signature, tries });
         void live?.reconcileLeaderPositions("unreadable_tx");
       },
       onGap: (fetched) => {
-        log.warn({ fetched }, "leader history longer than the page limit; reconciling copied positions from chain");
+        log.warn({ leader: LEADER, fetched }, "leader history longer than the page limit; reconciling copied positions from chain");
         void live?.reconcileLeaderPositions("history_gap");
       },
     },
-  );
+  ));
+  for (const f of feeds) if (f.discardedFrom) log.warn({ leader: f.state.leader, stateOf: f.discardedFrom }, "leader feed state belonged to another wallet: not used, following from now (old file kept as .bak)");
+  const feedSum = (fn: (f: LeaderFeed) => number) => feeds.reduce((a, f) => a + fn(f), 0);
   const pollLeader = async () => {
-    await feed.poll();
+    await pollAll(feeds); // ready only when EVERY followed wallet was read (a stalled one would hide its closes)
     if (readiness.leaderOk()) log.info("first successful leader read: new opens allowed (if pool data is fresh)");
   };
   await live?.reconcileLeaderPositions("startup");
@@ -303,7 +308,7 @@ await runService("mm", async ({ config, log }) => {
   const statsTimer = setInterval(() => {
     const stale = staleNow();
     const liveStatus = live?.status() ?? null;
-    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, scoutV1Open: scouts[1]?.b.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feed.state.retry.length, leaderProviderErrors: feed.providerErrors, leaderScanPending: feed.state.scan?.collected.length ?? 0, wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
+    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, scoutV1Open: scouts[1]?.b.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feedSum((f) => f.state.retry.length), leaderProviderErrors: Math.max(...feeds.map((f) => f.providerErrors)), leaderScanPending: feedSum((f) => f.state.scan?.collected.length ?? 0), wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
     log.info(s, "mm stats");
     write("stats", { t: Math.floor(Date.now() / 1000), ...s });
     if (liveStatus) {
@@ -317,7 +322,7 @@ await runService("mm", async ({ config, log }) => {
   }, Math.min(STATS_MS, 10_000));
 
 
-  log.info({ mode: live ? "LIVE" : "shadow", leader: LEADER, tickMs: TICK_MS, ws: USE_WS, commitment: COMMITMENT, outDir: OUT_DIR }, live ? "LIVE mode: following leader, transactions ARE sent" : "shadow mode: following leader, no transactions are sent");
+  log.info({ mode: live ? "LIVE" : "shadow", leader: LEADERS[0], leaders: LEADERS, tickMs: TICK_MS, ws: USE_WS, commitment: COMMITMENT, outDir: OUT_DIR }, live ? "LIVE mode: following leader, transactions ARE sent" : "shadow mode: following leader, no transactions are sent");
   return {
     checks: {
       tick: async () => {
@@ -325,9 +330,11 @@ await runService("mm", async ({ config, log }) => {
       },
       leader: async () => {
         // provider-wide failure (every read failing) is told apart from single parked txs
-        if (feed.providerErrors >= 3) throw new Error(`RPC provider failing: ${feed.providerErrors} polls in a row`);
+        const providerErrors = Math.max(...feeds.map((f) => f.providerErrors));
+        if (providerErrors >= 3) throw new Error(`RPC provider failing: ${providerErrors} polls in a row`);
         if (Date.now() - readiness.lastLeaderOk > 60_000) throw new Error(`leader feed stalled for ${Math.round((Date.now() - readiness.lastLeaderOk) / 1000)} s`);
-        if (feed.state.retry.length > 20) throw new Error(`${feed.state.retry.length} leader txs parked (unreadable)`);
+        const parked = feedSum((f) => f.state.retry.length);
+        if (parked > 20) throw new Error(`${parked} leader txs parked (unreadable)`);
       },
       ready: async () => {
         // "running" vs "ready": not ready until the first successful leader read (and fresh data)

@@ -5,7 +5,13 @@ import { PublicKey } from "@solana/web3.js";
  * (e.g. MM_MAX_POSITIONS=oops used to become NaN and silently disable the position limit).
  */
 export interface MmConfig {
+  /** The first of `leaders` (kept for logs and older callers). */
   leader: string;
+  /**
+   * Wallets followed (MM_LEADERS, comma separated; MM_LEADER for one). İlginç's operator runs two
+   * bot wallets at a time and rotates them (7 Dec: BviQ → 9BeSx, HGhR → AhWZf).
+   */
+  leaders: string[];
   tickMs: number;
   txPollMs: number;
   statsMs: number;
@@ -58,14 +64,21 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     return raw as T;
   };
 
-  const leader = env.MM_LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU";
-  try {
-    new PublicKey(leader);
-  } catch {
-    errors.push(`MM_LEADER=${JSON.stringify(leader)}: not a public key`);
+  if (env.MM_LEADERS && env.MM_LEADER) errors.push("MM_LEADER and MM_LEADERS are both set: use one");
+  const leaderVar = env.MM_LEADERS ? "MM_LEADERS" : "MM_LEADER";
+  const leaders = [...new Set((env.MM_LEADERS ?? env.MM_LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU").split(",").map((s) => s.trim()).filter(Boolean))];
+  if (!leaders.length) errors.push(`${leaderVar}: no wallet given`);
+  if (leaders.length > 4) errors.push(`${leaderVar}: at most 4 wallets (got ${leaders.length})`);
+  for (const l of leaders) {
+    try {
+      new PublicKey(l);
+    } catch {
+      errors.push(`${leaderVar}: ${JSON.stringify(l)} is not a public key`);
+    }
   }
   const cfg: MmConfig = {
-    leader,
+    leader: leaders[0] ?? "",
+    leaders,
     tickMs: int("MM_TICK_MS", 2000, 250, 60_000),
     txPollMs: int("MM_TX_POLL_MS", 3000, 500, 60_000),
     statsMs: int("MM_STATS_MS", 60_000, 1000, 3_600_000),

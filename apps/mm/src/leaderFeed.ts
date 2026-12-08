@@ -14,6 +14,12 @@ export interface FeedRpc {
   health?(): Promise<void>;
 }
 export interface FeedState {
+  /**
+   * The wallet this state belongs to. A state file of ANOTHER wallet is not used: its cursor is not
+   * in this wallet's history, so `until` would never match and the whole history would be paged
+   * through (and old opens replayed). Files written before this field existed have none and are used.
+   */
+  leader?: string;
   /** Newest signature fully handled; scanning resumes after it (persisted). */
   cursor?: string;
   /** Recently handled signatures (replay guard after a crash between handle and save). */
@@ -44,6 +50,8 @@ export class ProviderError extends Error {}
  */
 export class LeaderFeed {
   state: FeedState = { seen: [], retry: [] };
+  /** Set when the state file belonged to another wallet and was not used (log it). */
+  discardedFrom?: string;
   /** Consecutive polls that failed because of the provider (health: feed stalled, not one bad tx). */
   providerErrors = 0;
 
@@ -56,8 +64,14 @@ export class LeaderFeed {
   ) {
     if (fs.existsSync(stateFile)) {
       const s = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<FeedState>;
-      this.state = { cursor: s.cursor, seen: s.seen ?? [], retry: s.retry ?? [], scan: s.scan };
+      if (s.leader !== undefined && s.leader !== leader) {
+        // another wallet's progress: start from "now" for this one (see FeedState.leader); the old
+        // file is kept next to it for the record and overwritten on the first save
+        this.discardedFrom = s.leader;
+        fs.copyFileSync(stateFile, `${stateFile}.${s.leader.slice(0, 8)}.bak`);
+      } else this.state = { cursor: s.cursor, seen: s.seen ?? [], retry: s.retry ?? [], scan: s.scan };
     }
+    this.state.leader = leader;
   }
 
   private save(): void {
@@ -188,4 +202,27 @@ export class LeaderFeed {
     }
     this.providerErrors = 0; // only a fully completed poll resets the outage counter
   }
+}
+
+/**
+ * State file of the i-th followed wallet: the first keeps the original name (an existing
+ * single-leader setup goes on from its cursor), the others are named after the wallet. A file
+ * that turns out to belong to another wallet (list reordered, wallet replaced) is not used
+ * (FeedState.leader).
+ */
+export function feedStateFile(dir: string, leaders: readonly string[], i: number): string {
+  return `${dir}/${i === 0 ? "leader-feed.json" : `leader-feed.${leaders[i]!.slice(0, 8)}.json`}`;
+}
+
+/** One poll of every feed, in order. Resolves only if all of them completed (readiness). */
+export async function pollAll(feeds: readonly LeaderFeed[]): Promise<void> {
+  const errors: Error[] = [];
+  for (const f of feeds) {
+    try {
+      await f.poll();
+    } catch (err) {
+      errors.push(err as Error); // the others are still polled: one stalled wallet must not hide another's close
+    }
+  }
+  if (errors.length) throw errors[0]!;
 }
