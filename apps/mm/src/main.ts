@@ -30,7 +30,7 @@ import { Readiness, closeAllMtime, ourPoolAges, writeStatus } from "./status.js"
 import { ScoutBook } from "./scoutBook.js";
 import { FeeMeter } from "./feeMeter.js";
 import { fetchUniverse, scoutDecision } from "./scoutLoop.js";
-import { SCOUT_RULES_V0, SCOUT_RULES_V1, SCOUT_RULES_V2 } from "./scout.js";
+import { SCOUT_RULES_V0, SCOUT_RULES_V1, SCOUT_RULES_V1X, SCOUT_RULES_V2 } from "./scout.js";
 import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 
@@ -105,6 +105,8 @@ await runService("mm", async ({ config, log }) => {
       { ...makeScout("scout", path.join(OUT_DIR, "scout-book.json"), "v"), rules: SCOUT_RULES_V0 },
       ...(process.env.MM_SCOUT_V1 === "1" ? [{ ...makeScout("scout-v1", path.join(OUT_DIR, "scout-v1-book.json"), "w"), rules: SCOUT_RULES_V1 }] : []),
       ...(process.env.MM_SCOUT_V2 === "1" ? [{ ...makeScout("scout-v2", path.join(OUT_DIR, "scout-v2-book.json"), "u"), rules: SCOUT_RULES_V2 }] : []),
+      // v1x: v1's picks with a 2–3 lot entry on the top scores (virtual sizing test)
+      ...(process.env.MM_SCOUT_V1X === "1" ? [{ ...makeScout("scout-v1x", path.join(OUT_DIR, "scout-v1x-book.json"), "s"), rules: SCOUT_RULES_V1X }] : []),
     ]
     : [];
   const scout = scouts[0]?.b ?? null;

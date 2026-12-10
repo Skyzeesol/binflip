@@ -118,3 +118,50 @@ describe("scout v2 (v1 without the re-entry block)", () => {
     expect(v2.tinytvl.reasons).toEqual(["tvl_low"]);
   });
 });
+
+describe("scout v1x (v1 picks, 2–3 lots on the top scores)", () => {
+  it("lot multiple by score; v0/v1 always 1", async () => {
+    const { SCOUT_RULES_V1, SCOUT_RULES_V1X, lotMultiplier } = await import("../src/scout.js");
+    expect([0.99, 0.98, 0.97, 0.95, 0.949, undefined].map((s) => lotMultiplier(SCOUT_RULES_V1X, s))).toEqual([3, 3, 2, 2, 1, 1]);
+    expect(lotMultiplier(SCOUT_RULES_V1, 1)).toBe(1);
+    const { lotMult, ...rest } = SCOUT_RULES_V1X;
+    expect(rest).toEqual(SCOUT_RULES_V1); // selection identical to v1
+    expect(lotMult).toBeDefined();
+  });
+
+  it("opens the bigger lot as virtual SOL and records it on open, decision and exit", async () => {
+    const { ScoutBook, SCOUT_LOT_LAMPORTS } = await import("../src/scoutBook.js");
+    const { scoutDecision } = await import("../src/scoutLoop.js");
+    const { SCOUT_RULES_V1X } = await import("../src/scout.js");
+    const ev: any[] = [];
+    const book = new ScoutBook((e) => ev.push(e), 3, "s");
+    const out: Array<[string, any]> = [];
+    // three pools: scores 1, 0.5, 0 (percentiles on fee/TVL and volume)
+    const universe = [
+      pool("hot", { v: { "30m": 90_000 }, ftr: { "30m": 0.05 } }),
+      pool("mid", { v: { "30m": 50_000 }, ftr: { "30m": 0.03 } }),
+      pool("cold", { v: { "30m": 10_000 }, ftr: { "30m": 0.01 } }),
+    ];
+    await scoutDecision({ book, universe, nowMs: NOW, activeOf: async () => 0, write: (k, o) => out.push([k, o]), rules: SCOUT_RULES_V1X, kind: "scout-v1x", writeUniverse: false });
+    const dec = out.find(([, o]) => o.kind === "decision")![1];
+    expect(dec.chosen.map((c: any) => [c.pool, c.lotMult])).toEqual([["hot", 3], ["mid", 1], ["cold", 1]]);
+    const hot = book.open.get("hot")!;
+    expect(hot.y).toBe(3 * SCOUT_LOT_LAMPORTS);
+    expect(hot.entry.lotLamports).toBe(3 * SCOUT_LOT_LAMPORTS);
+    book.exit(hot, Math.floor(NOW / 1000) + 600, "test");
+    book.exit(book.open.get("mid")!, Math.floor(NOW / 1000) + 600, "test");
+    const exits = ev.filter((e) => e.kind === "exit");
+    expect(exits.map((e) => [e.pool, e.lotLamports, e.valueLamports])).toEqual([["hot", 3 * SCOUT_LOT_LAMPORTS, 3 * SCOUT_LOT_LAMPORTS], ["mid", SCOUT_LOT_LAMPORTS, SCOUT_LOT_LAMPORTS]]);
+  });
+
+  it("v1 records carry no lot fields (forward-test records unchanged)", async () => {
+    const { ScoutBook } = await import("../src/scoutBook.js");
+    const { scoutDecision } = await import("../src/scoutLoop.js");
+    const { SCOUT_RULES_V1 } = await import("../src/scout.js");
+    const out: Array<[string, any]> = [];
+    const ev: any[] = [];
+    await scoutDecision({ book: new ScoutBook((e) => ev.push(e), 3, "w"), universe: [pool("a")], nowMs: NOW, activeOf: async () => 0, write: (k, o) => out.push([k, o]), rules: SCOUT_RULES_V1, kind: "scout-v1", writeUniverse: false });
+    expect(out.find(([, o]) => o.kind === "decision")![1].chosen[0].lotMult).toBeUndefined();
+    expect(ev[0].p.entry.lotLamports).toBeUndefined();
+  });
+});

@@ -35,15 +35,17 @@ export function feeEstimateSol(obs, solUsd, lotSol = LOT_SOL) {
 
 export function summarizeExits(exits, obsById, solUsd) {
   const rows = exits.map((e) => {
-    const inv = e.valueLamports / 1e9 - LOT_SOL;
+    const lot = (e.lotLamports ?? LOT_SOL * 1e9) / 1e9; // v1x opens 1–3 lots
+    const inv = e.valueLamports / 1e9 - lot;
     const cost = e.costsLamports / 1e9;
-    const fee = feeEstimateSol(obsById.get(e.id) ?? [], solUsd);
-    return { id: e.id, pool: e.pool, reason: e.reason, heldMin: e.heldMin, moves: e.moves, inRangePct: e.inRangePct, downtimeSec: e.downtimeSec ?? 0, invSol: inv, costSol: cost, feeEstSol: fee, netEstSol: inv - cost + fee };
+    const fee = feeEstimateSol(obsById.get(e.id) ?? [], solUsd, lot);
+    return { id: e.id, pool: e.pool, reason: e.reason, heldMin: e.heldMin, moves: e.moves, inRangePct: e.inRangePct, downtimeSec: e.downtimeSec ?? 0, lotSol: lot, invSol: inv, costSol: cost, feeEstSol: fee, netEstSol: inv - cost + fee };
   });
   const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
   return {
     closed: rows.length, invSol: +sum("invSol").toFixed(5), costSol: +sum("costSol").toFixed(5), feeEstSol: +sum("feeEstSol").toFixed(5), netEstSol: +sum("netEstSol").toFixed(5),
     netEstPctOfLotPerPosition: rows.length ? +((100 * sum("netEstSol")) / (rows.length * LOT_SOL)).toFixed(2) : null,
+    lotSol: +sum("lotSol").toFixed(4), netEstPctPerSolCommitted: rows.length ? +((100 * sum("netEstSol")) / sum("lotSol")).toFixed(2) : null,
     winners: rows.filter((r) => r.netEstSol > 0).length, medianHeldMin: rows.length ? rows.map((r) => r.heldMin).sort((a, b) => a - b)[Math.floor(rows.length / 2)] : null,
     byReason: rows.reduce((m, r) => ((m[r.reason] = (m[r.reason] ?? 0) + 1), m), {}), rows,
   };
@@ -160,8 +162,9 @@ async function main() {
     return out;
   };
   const variants = {};
-  for (const kind of ["scout", "scout-v1"]) {
+  for (const kind of ["scout", "scout-v1", "scout-v2", "scout-v1x"]) {
     const recs = readKind(kind);
+    if (!recs.length && kind !== "scout" && kind !== "scout-v1") continue; // optional variants
     const obsById = new Map();
     for (const r of recs) if (r.kind === "obs") { if (!obsById.has(r.id)) obsById.set(r.id, []); obsById.get(r.id).push(r); }
     for (const v of obsById.values()) v.sort((a, b) => a.t - b.t);
@@ -207,9 +210,10 @@ async function main() {
     `- Çalışan sürümlerin gerçek kararları (liderin havuzunda o anda sanal pozisyon vardı ya da 10 dk içinde açtı): v0 ${pct(s.actual.scout.caught, s.leaderOpens)}, v1 ${pct(s.actual["scout-v1"].caught, s.leaderOpens)}`,
     `- v1'in reddettiği İlginç açılışlarının nedenleri: ${JSON.stringify(s.v1RejectReasons)}`, "",
     "## Sanal pozisyonlar (pencerede açılıp kapananlar)", "",
-    "| | Karar | Açılan | Kapanan | Envanter sonucu (SOL) | Maliyet (SOL) | Tahmini fee (SOL) | Tahmini net (SOL) | Pozisyon başına net (lotun %'si) | Kârlı | Medyan tutma (dk) |",
-    "|---|---|---|---|---|---|---|---|---|---|---|",
-    ...Object.entries(V).map(([k, v]) => `| ${k === "scout" ? "v0" : "v1"} | ${v.decisions} | ${v.opened} | ${v.closed} | ${v.invSol} | ${v.costSol} | ${v.feeEstSol} | ${v.netEstSol} | ${v.netEstPctOfLotPerPosition} | ${v.winners} | ${v.medianHeldMin} |`),
+    "| | Karar | Açılan | Kapanan | Yatırılan (SOL) | Envanter sonucu (SOL) | Maliyet (SOL) | Tahmini fee (SOL) | Tahmini net (SOL) | Pozisyon başına net (0,1 SOL lotun %'si) | Yatırılan SOL başına net (%) | Kârlı | Medyan tutma (dk) |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ...Object.entries(V).map(([k, v]) => `| ${k === "scout" ? "v0" : k.replace("scout-", "")} | ${v.decisions} | ${v.opened} | ${v.closed} | ${v.lotSol} | ${v.invSol} | ${v.costSol} | ${v.feeEstSol} | ${v.netEstSol} | ${v.netEstPctOfLotPerPosition} | ${v.netEstPctPerSolCommitted} | ${v.winners} | ${v.medianHeldMin} |`),
+    ...(V["scout-v1x"] ? ["", "v1x, v1 ile aynı havuzları aynı anda seçer; tek fark skoru 0,98 ve üstü olana 3 lot, 0,95 ve üstü olana 2 lot açmasıdır. İki satır arasındaki fark lot büyütmenin etkisidir."] : []),
     "", "Fee tahmini kaba bir üst sınır değil, kaba bir ortalamadır: havuzun son 30 dk fee'si × bizim TVL payımız, sadece aktif bin aralığımızdayken. Tek bin'lik pozisyon aktif bin'deyken gerçekte TVL payından fazlasını alabilir; pilotun gerçek fee'leriyle kalibre edilmedi.",
   ];
   fs.writeFileSync(path.join(outDir, "SUMMARY.md"), md.join("\n") + "\n");

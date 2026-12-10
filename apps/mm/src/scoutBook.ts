@@ -30,7 +30,7 @@ export interface VirtualPosition {
   binStep: number;
   range: MmRange;
   openedAt: number; // s
-  entry: { active: number; ftr30m: number; tvl?: number; vol30m?: number; rank?: number; score?: number };
+  entry: { active: number; ftr30m: number; tvl?: number; vol30m?: number; rank?: number; score?: number; lotMult?: number; lotLamports?: number };
   x: number; // raw token held
   y: number; // lamports held
   moves: number;
@@ -55,7 +55,7 @@ export interface ScoutSnapshot {
 export type ScoutEvent =
   | { kind: "open"; t: number; p: VirtualPosition }
   | { kind: "move"; t: number; id: string; pool: string; active: number; from: MmRange; to: MmRange; x: number; y: number }
-  | { kind: "exit"; t: number; id: string; pool: string; reason: string; heldMin: number; moves: number; valueLamports: number; costsLamports: number; active: number; x: number; y: number; inRangePct: number; downtimeSec: number }
+  | { kind: "exit"; t: number; id: string; pool: string; reason: string; heldMin: number; moves: number; lotLamports: number; valueLamports: number; costsLamports: number; active: number; x: number; y: number; inRangePct: number; downtimeSec: number }
   | { kind: "resume"; t: number; id: string; pool: string; gapSec: number; downtimeSec: number };
 
 export class ScoutBook {
@@ -95,14 +95,18 @@ export class ScoutBook {
     return this.maxPositions - this.open.size;
   }
 
-  /** Open a virtual position at the pool's current active bin (SOL below the price, like the live bot). */
-  openAt(pool: UniversePool, active: number, t: number, meta: { rank?: number; score?: number }): VirtualPosition {
+  /**
+   * Open a virtual position at the pool's current active bin (SOL below the price, like the live bot).
+   * meta.lotMult (v1x) opens that many lots; the entry records the lot so results are per its own size.
+   */
+  openAt(pool: UniversePool, active: number, t: number, meta: { rank?: number; score?: number; lotMult?: number }): VirtualPosition {
     const bs = pool.bs!;
     const range = mmPlace("sol", active, bs);
+    const lot = SCOUT_LOT_LAMPORTS * (meta.lotMult ?? 1);
     const p: VirtualPosition = {
       id: `${this.idPrefix}${++this.seq}-${pool.a.slice(0, 6)}`, pool: pool.a, name: pool.n, binStep: bs, range, openedAt: t,
-      entry: { active, ftr30m: pool.ftr?.["30m"] ?? 0, tvl: pool.tvl, vol30m: pool.v?.["30m"], ...meta },
-      x: 0, y: SCOUT_LOT_LAMPORTS, moves: 0, lastMoveAt: t, lastActive: active, belowFeeStreak: 0, inRangeSec: 0, lastTickAt: t,
+      entry: { active, ftr30m: pool.ftr?.["30m"] ?? 0, tvl: pool.tvl, vol30m: pool.v?.["30m"], ...meta, ...(meta.lotMult !== undefined ? { lotLamports: lot } : {}) },
+      x: 0, y: lot, moves: 0, lastMoveAt: t, lastActive: active, belowFeeStreak: 0, inRangeSec: 0, lastTickAt: t,
     };
     this.open.set(pool.a, p);
     this.emit({ kind: "open", t, p: { ...p } });
@@ -149,7 +153,7 @@ export class ScoutBook {
     this.lastExitMs.set(p.pool, t * 1000);
     this.emit({
       kind: "exit", t, id: p.id, pool: p.pool, reason, heldMin: +(held / 60).toFixed(1), moves: p.moves,
-      valueLamports: Math.round(value), costsLamports: COST_OPEN_LAMPORTS + p.moves * COST_MOVE_LAMPORTS,
+      lotLamports: p.entry.lotLamports ?? SCOUT_LOT_LAMPORTS, valueLamports: Math.round(value), costsLamports: COST_OPEN_LAMPORTS + p.moves * COST_MOVE_LAMPORTS,
       active: p.lastActive, x: p.x, y: p.y, inRangePct: +((p.inRangeSec / held) * 100).toFixed(1),
       downtimeSec: p.downtimeSec ?? 0,
     });

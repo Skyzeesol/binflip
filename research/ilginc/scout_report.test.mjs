@@ -22,3 +22,13 @@ test("summary: inventory result minus costs plus the fee estimate", () => {
   assert.equal(s.netEstSol, +(-0.005 - 0.001124).toFixed(5));
   assert.equal(s.winners, 0);
 });
+
+test("v1x exits: inventory and return measured against each position's own lot", () => {
+  const s = summarizeExits([
+    { id: "s1", pool: "P", reason: "max_hold", heldMin: 60, moves: 0, lotLamports: 300_000_000, valueLamports: 330_000_000, costsLamports: 0, inRangePct: 0 },
+    { id: "s2", pool: "Q", reason: "max_hold", heldMin: 60, moves: 0, valueLamports: 90_000_000, costsLamports: 0, inRangePct: 0 },
+  ], new Map(), 200);
+  assert.equal(s.invSol, 0.02); // +0.03 on 3 lots, −0.01 on the default 1 lot
+  assert.equal(s.lotSol, 0.4);
+  assert.equal(s.netEstPctPerSolCommitted, 5);
+});

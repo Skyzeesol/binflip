@@ -34,6 +34,11 @@ export interface ScoutRules {
   /** null = no age rule at all */
   minAgeH: number | null;
   reentryCooldownSec: number;
+  /**
+   * Entry size by score (virtual only): the first step whose minScore the candidate's score reaches
+   * sets the lot multiple; none = 1 lot. Absent = always 1 lot (v0, v1, v2).
+   */
+  lotMult?: Array<{ minScore: number; mult: number }>;
 }
 
 export const SCOUT_RULES_V0: ScoutRules = {
@@ -60,6 +65,23 @@ export const SCOUT_RULES_V1: ScoutRules = { ...SCOUT_RULES_V0, minVol30mUsd: nul
  * re-entries did no worse than first entries (≤ 5 min: +0.84 % mean vs first: −1.15 %).
  */
 export const SCOUT_RULES_V2: ScoutRules = { ...SCOUT_RULES_V1, reentryCooldownSec: 0 };
+
+/**
+ * v1x (research 10 Dec, MM_SCOUT_V1X=1, virtual only): v1's selection unchanged, but the entry lot
+ * grows with the score: 3 lots at score >= 0.98, 2 lots at >= 0.95, else 1. Why: on the leader's
+ * archive (BviQ, 1,332 closed episodes) the profit came from episodes where he committed 2+ lots,
+ * most of the largest within the first minutes on a hot pool (scale_trigger.py); a fixed lot made
+ * ~0 % per lot. Thresholds fixed before any v1x result: the past scout picks scored 0.73–1.0, so
+ * about a third of the picks get a bigger lot. Same pools and moments as v1, so the difference
+ * between the two is the sizing alone.
+ */
+export const SCOUT_RULES_V1X: ScoutRules = { ...SCOUT_RULES_V1, lotMult: [{ minScore: 0.98, mult: 3 }, { minScore: 0.95, mult: 2 }] };
+
+export function lotMultiplier(rules: ScoutRules, score: number | undefined): number {
+  if (!rules.lotMult || score === undefined) return 1;
+  for (const s of [...rules.lotMult].sort((a, b) => b.minScore - a.minScore)) if (score >= s.minScore) return s.mult;
+  return 1;
+}
 
 export interface Candidate {
   pool: string;

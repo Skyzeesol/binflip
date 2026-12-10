@@ -1,4 +1,4 @@
-import { rankUniverse, rejectionSummary, SCOUT_RULES_V0, type ScoutRules, type UniversePool } from "./scout.js";
+import { lotMultiplier, rankUniverse, rejectionSummary, SCOUT_RULES_V0, type ScoutRules, type UniversePool } from "./scout.js";
 import type { ScoutBook } from "./scoutBook.js";
 
 /** The universe: the same Meteora rankings the recorder samples (busiest + best fee/TVL), merged. */
@@ -51,15 +51,17 @@ export async function scoutDecision(d: {
   const t = Math.floor(d.nowMs / 1000);
   const byPool = new Map(d.universe.map((p) => [p.a, p]));
   d.book.onUniverse(byPool, t);
-  const cands = rankUniverse(d.universe, d.nowMs, { held: new Set(d.book.pools()), lastExitMs: d.book.lastExitMs }, d.rules ?? SCOUT_RULES_V0);
-  const chosen: Array<{ pool: string; rank?: number; score?: number; why: string }> = [];
+  const rules = d.rules ?? SCOUT_RULES_V0;
+  const cands = rankUniverse(d.universe, d.nowMs, { held: new Set(d.book.pools()), lastExitMs: d.book.lastExitMs }, rules);
+  const chosen: Array<{ pool: string; rank?: number; score?: number; lotMult?: number; why: string }> = [];
   const skipped: Array<{ pool: string; why: string }> = [];
   for (const c of cands.filter((x) => x.eligible)) {
     if (d.book.free <= 0) break;
     const active = await d.activeOf(c.pool).catch(() => undefined);
     if (active === undefined) { skipped.push({ pool: c.pool, why: "active_bin_unreadable" }); continue; }
-    d.book.openAt(byPool.get(c.pool)!, active, t, { rank: c.rank, score: c.score });
-    chosen.push({ pool: c.pool, rank: c.rank, score: c.score, why: `rank ${c.rank}: fee/TVL 30m ${(c.ftr30m ?? 0).toFixed(3)}%, TVL ${Math.round(c.tvl ?? 0)} USD, volume 30m ${Math.round(c.vol30m ?? 0)} USD` });
+    const mult = lotMultiplier(rules, c.score);
+    d.book.openAt(byPool.get(c.pool)!, active, t, { rank: c.rank, score: c.score, ...(rules.lotMult ? { lotMult: mult } : {}) });
+    chosen.push({ pool: c.pool, rank: c.rank, score: c.score, ...(rules.lotMult ? { lotMult: mult } : {}), why: `rank ${c.rank}: fee/TVL 30m ${(c.ftr30m ?? 0).toFixed(3)}%, TVL ${Math.round(c.tvl ?? 0)} USD, volume 30m ${Math.round(c.vol30m ?? 0)} USD` });
   }
   // the full candidate table (every pool, eligible or not, with its raw windows): lets pools we did
   // NOT pick be compared later. One line per decision, its own file (larger than the decision log).
