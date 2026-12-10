@@ -105,3 +105,16 @@ describe("scout v1 (v0 without the 30-min volume and age minimums)", () => {
     expect(dec("scout-v1").chosen.map((c: any) => c.pool)).toEqual(["big", "leader"]);
   });
 });
+
+describe("scout v2 (v1 without the re-entry block)", () => {
+  it("a pool left 5 min ago is eligible again in v2, blocked in v1; everything else as v1", async () => {
+    const { SCOUT_RULES_V1, SCOUT_RULES_V2 } = await import("../src/scout.js");
+    const pools = [pool("left", {}), pool("tinytvl", { tvl: 500 })];
+    const c = { held: new Set<string>(), lastExitMs: new Map([["left", NOW - 5 * 60_000]]) };
+    const v1 = Object.fromEntries(rankUniverse(pools, NOW, c, SCOUT_RULES_V1).map((x) => [x.pool, x]));
+    const v2 = Object.fromEntries(rankUniverse(pools, NOW, c, SCOUT_RULES_V2).map((x) => [x.pool, x]));
+    expect(v1.left.reasons).toEqual(["reentry_cooldown"]);
+    expect(v2.left.eligible).toBe(true);
+    expect(v2.tinytvl.reasons).toEqual(["tvl_low"]);
+  });
+});

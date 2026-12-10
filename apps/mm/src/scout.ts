@@ -53,6 +53,14 @@ export const SCOUT_RULES_V0: ScoutRules = {
  */
 export const SCOUT_RULES_V1: ScoutRules = { ...SCOUT_RULES_V0, minVol30mUsd: null, minAgeH: null };
 
+/**
+ * v2 (research 10 Dec, not in the forward test unless MM_SCOUT_V2=1): v1 without the 30-min
+ * re-entry block. İlginç re-enters a token it just left often (BviQ: 42 % of 1,844 re-entries
+ * within 30 min of its close, 88 % in the same pool), and on the archive (549 positions) quick
+ * re-entries did no worse than first entries (≤ 5 min: +0.84 % mean vs first: −1.15 %).
+ */
+export const SCOUT_RULES_V2: ScoutRules = { ...SCOUT_RULES_V1, reentryCooldownSec: 0 };
+
 export interface Candidate {
   pool: string;
   name?: string;
