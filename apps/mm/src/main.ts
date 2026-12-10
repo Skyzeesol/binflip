@@ -28,6 +28,7 @@ import { parseMmConfig, type MmConfig } from "./config.js";
 import { WriterLock, pruneJsonl } from "./writerLock.js";
 import { Readiness, closeAllMtime, ourPoolAges, writeStatus } from "./status.js";
 import { ScoutBook } from "./scoutBook.js";
+import { FeeMeter } from "./feeMeter.js";
 import { fetchUniverse, scoutDecision } from "./scoutLoop.js";
 import { SCOUT_RULES_V0, SCOUT_RULES_V1 } from "./scout.js";
 import { randomUUID } from "node:crypto";
@@ -82,15 +83,22 @@ await runService("mm", async ({ config, log }) => {
   // the scout's virtual positions survive restarts (MM_OUT_DIR/scout-book.json, saved after every change)
   // v0 (reference) and, with MM_SCOUT_V1=1, v1 side by side on the same snapshots and ticks; each
   // variant has its own records (scout / scout-v1) and its own persisted book.
+  // MM_SCOUT_FEE=1: a bin-level fee meter per variant (measures only; the scout decides as before)
+  const feeOn = scoutOn && process.env.MM_SCOUT_FEE === "1";
   const makeScout = (kind: string, file: string, idPrefix: string) => {
+    const meter = feeOn ? new FeeMeter() : null;
     const save = () => {
       try {
         fs.writeFileSync(file + ".tmp", JSON.stringify(b.snapshot(Math.floor(Date.now() / 1000))));
         fs.renameSync(file + ".tmp", file);
       } catch (err) { log.error({ err: (err as Error).message, kind }, "scout book save failed"); }
     };
-    const b: ScoutBook = new ScoutBook((e) => { write(kind, e as unknown as Record<string, unknown>); if (e.kind !== "resume") save(); }, 3, idPrefix);
-    return { b, save, file, kind };
+    const b: ScoutBook = new ScoutBook((e) => {
+      const extra = e.kind === "exit" ? meter?.final(e.id) ?? null : null;
+      write(kind, { ...(e as unknown as Record<string, unknown>), ...(extra ?? {}) });
+      if (e.kind !== "resume") save();
+    }, 3, idPrefix);
+    return { b, save, file, kind, meter };
   };
   const scouts = scoutOn
     ? [
@@ -290,11 +298,27 @@ await runService("mm", async ({ config, log }) => {
           book: s.b, universe, nowMs, write, rules: s.rules, kind: s.kind, writeUniverse: i === 0,
           activeOf: async (p) => (await readPools([p])).get(p)?.activeId,
           leaderPools: () => shadow.pools(), // recorded for comparison only
+          obsExtra: s.meter ? (id) => s.meter!.final(id) : undefined,
         });
         s.save();
       }
     });
-    log.info({ maxPositions: scout.maxPositions, variants: scouts.map((s) => s.kind) }, "scout: independent pool selection on (shadow, virtual positions)");
+    if (feeOn) {
+      const readAccounts = async (keys: string[]): Promise<Array<Buffer | null>> => {
+        const out: Array<Buffer | null> = [];
+        for (let i = 0; i < keys.length; i += 100) {
+          const res = await rpc.call<{ value: Array<{ data: [string, string] } | null> }>("getMultipleAccounts", [keys.slice(i, i + 100), { encoding: "base64", commitment: COMMITMENT }]);
+          for (const a of res.value) out.push(a ? Buffer.from(a.data[0], "base64") : null);
+        }
+        return out;
+      };
+      const feeMs = Math.max(2000, Number(process.env.MM_SCOUT_FEE_MS ?? 5000));
+      loop("scout-fee", feeMs, async () => {
+        const t = Math.floor(Date.now() / 1000);
+        for (const s of scouts) await s.meter!.sync(s.b.open.values(), readAccounts, t);
+      });
+    }
+    log.info({ maxPositions: scout.maxPositions, variants: scouts.map((s) => s.kind), binFee: feeOn }, "scout: independent pool selection on (shadow, virtual positions)");
   }
   loop("tick", TICK_MS, async () => {
     await serviceTick({ book, live, watcher, readPools, write, gate });

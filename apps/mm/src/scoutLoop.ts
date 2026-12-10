@@ -44,6 +44,8 @@ export async function scoutDecision(d: {
   rules?: ScoutRules;
   kind?: string;
   writeUniverse?: boolean;
+  /** Extra fields for each open position's observation (the bin-level fee meter, MM_SCOUT_FEE=1). */
+  obsExtra?: (id: string) => Record<string, unknown> | null;
 }): Promise<void> {
   const kind = d.kind ?? "scout";
   const t = Math.floor(d.nowMs / 1000);
@@ -81,6 +83,6 @@ export async function scoutDecision(d: {
   // one observation per open virtual position per decision (2 min): the raw data for the offline fee estimate
   for (const p of d.book.open.values()) {
     const u = byPool.get(p.pool);
-    d.write(kind, { kind: "obs", t, id: p.id, pool: p.pool, active: p.lastActive, range: p.range, x: p.x, y: p.y, moves: p.moves, inRangeSec: p.inRangeSec, ftr: u?.ftr ?? null, fees: u?.f ?? null, vol: u?.v ?? null, tvl: u?.tvl ?? null, inUniverse: !!u });
+    d.write(kind, { kind: "obs", t, id: p.id, pool: p.pool, active: p.lastActive, range: p.range, x: p.x, y: p.y, moves: p.moves, inRangeSec: p.inRangeSec, ftr: u?.ftr ?? null, fees: u?.f ?? null, vol: u?.v ?? null, tvl: u?.tvl ?? null, inUniverse: !!u, ...(d.obsExtra?.(p.id) ?? {}) });
   }
 }
