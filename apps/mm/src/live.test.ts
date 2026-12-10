@@ -387,7 +387,7 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     await s.mm.onLeaderOpen({ leaderPosition: "L1", pool: "P", t: 0 });
     s.wallet.balanceReadFailures = 1; // transient RPC error right after the close
     await s.mm.onLeaderClose("L1");
-    expect(kinds(s.records)).toEqual(["open", "close:leader_closed", "sell_failed"]);
+    expect(kinds(s.records)).toEqual(["open", "close:leader_closed", "sell_amount", "sell_failed"]);
     expect(s.calls.remove).toBe(1);
     const state = JSON.parse(fs.readFileSync(path.join(s.dir, "state.json"), "utf8"));
     expect(state.positions).toHaveLength(0);
@@ -412,7 +412,7 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     await serviceTick(tickDeps(s.mm));
     expect(s.calls.sold).toEqual([1000n]);
     expect(wallet.tokens).toBe(500n);
-    expect(kinds(s.records)).toEqual(["open", "close:leader_closed", "sell", "sell_done"]);
+    expect(kinds(s.records)).toEqual(["open", "close:leader_closed", "sell_amount", "sell", "sell_done"]);
   });
 
   it("Jupiter swap landed with its reply lost: no pool fallback; resolved from chain, nothing else sold", async () => {
@@ -451,7 +451,7 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     expect(s.calls.poolSwap).toBe(0);
     await serviceTick(tickDeps(s.mm), Math.floor(Date.now() / 1000) + 60); // resolves jupX as failed → pool
     await serviceTick(tickDeps(s.mm), Math.floor(Date.now() / 1000) + 120);
-    expect(kinds(s.records).slice(2)).toEqual(["sell_not_landed", "sell", "sell_done"]); // known failed at once; pool only on the next pass
+    expect(kinds(s.records).slice(2)).toEqual(["sell_amount", "sell_not_landed", "sell", "sell_done"]); // known failed at once; pool only on the next pass
     expect(s.calls.sold).toEqual([1000n]);
     expect(wallet.tokens).toBe(0n);
   });
@@ -495,7 +495,7 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     const state = JSON.parse(fs.readFileSync(path.join(s.dir, "state.json"), "utf8"));
     expect(state.positions).toHaveLength(0);
     expect(state.sales).toHaveLength(0);
-    expect(kinds(s.records).slice(-3)).toEqual(["close:leader_closed", "sell", "sell_done"]);
+    expect(kinds(s.records).slice(-4)).toEqual(["close:leader_closed", "sell_amount", "sell", "sell_done"]);
     expect(s.calls.sold).toEqual([1000n]);
   });
 
@@ -527,7 +527,7 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     await serviceTick(tickDeps(s.mm));
     await serviceTick(tickDeps(s.mm));
     expect(s.calls.remove).toBe(1);
-    expect(kinds(s.records).slice(-3)).toEqual(["close_verified:leader_closed", "sell", "sell_done"]);
+    expect(kinds(s.records).slice(-4)).toEqual(["close_verified:leader_closed", "sell_amount", "sell", "sell_done"]);
     expect(s.calls.sold).toEqual([1000n]);
   });
 

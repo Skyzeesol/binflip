@@ -127,6 +127,7 @@ await runService("mm", async ({ config, log }) => {
       priorityMicroLamports: cfg.priorityMicroLamports,
       stale: staleNow,
       idleSec: cfg.idleExitSec || undefined,
+      closeEmptyAccountsMs: cfg.closeEmptyAccountsMin ? cfg.closeEmptyAccountsMin * 60_000 : undefined,
       stateFile: path.join(OUT_DIR, "live-state.json"),
       killFile: process.env.MM_KILL_FILE ?? path.join(OUT_DIR, "STOP"),
       closeAllFile: process.env.MM_CLOSE_ALL_FILE ?? path.join(OUT_DIR, "CLOSE_ALL"),

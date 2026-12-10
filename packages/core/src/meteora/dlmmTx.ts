@@ -1,8 +1,24 @@
 import { createRequire } from "node:module";
-import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
 import BN from "bn.js";
 import { WSOL_MINT } from "../constants.js";
 import type { Strategy } from "./strategy.js";
+
+export const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+/** SPL Token / Token-2022 CloseAccount (instruction 9): rent goes to `owner`, who signs. */
+export function closeAccountIx(account: PublicKey, owner: PublicKey, programId: PublicKey): TransactionInstruction {
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: account, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: true, isWritable: false },
+    ],
+    data: Buffer.from([9]),
+  });
+}
 
 // The SDK's ESM build is broken under Node (see decode.ts); its CJS export is the DLMM class.
 const require = createRequire(import.meta.url);
@@ -340,6 +356,42 @@ export class DlmmTxBuilder {
   async tokenBalance(mint: string): Promise<bigint> {
     const res = await this.connection.getParsedTokenAccountsByOwner(this.owner, { mint: new PublicKey(mint) });
     return res.value.reduce((sum, a) => sum + BigInt(a.account.data.parsed.info.tokenAmount.amount as string), 0n);
+  }
+
+  /**
+   * The owner's token accounts (SPL Token and Token-2022) that hold nothing and can be closed by
+   * the owner: zero balance, not frozen, no other close authority, no withheld transfer fees.
+   * Closing one returns its rent (~0.002 SOL) to the owner.
+   */
+  async emptyTokenAccounts(): Promise<Array<{ address: string; mint: string; programId: string; lamports: number }>> {
+    const out: Array<{ address: string; mint: string; programId: string; lamports: number }> = [];
+    const me = this.owner.toBase58();
+    for (const programId of [SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+      const res = await this.connection.getParsedTokenAccountsByOwner(this.owner, { programId: new PublicKey(programId) });
+      for (const a of res.value) {
+        const info = a.account.data.parsed?.info as {
+          mint: string; state?: string; closeAuthority?: string | null; tokenAmount?: { amount?: string };
+          extensions?: Array<{ extension: string; state?: { withheldAmount?: number | string } }>;
+        } | undefined;
+        if (!info || info.tokenAmount?.amount !== "0" || info.state === "frozen") continue;
+        if (info.closeAuthority && info.closeAuthority !== me) continue;
+        const withheld = info.extensions?.find((e) => e.extension === "transferFeeAmount")?.state?.withheldAmount;
+        if (withheld !== undefined && BigInt(withheld) > 0n) continue;
+        out.push({ address: a.pubkey.toBase58(), mint: info.mint, programId, lamports: a.account.lamports });
+      }
+    }
+    return out;
+  }
+
+  /** Close token accounts (rent back to the owner), `perTx` per transaction. */
+  closeTokenAccounts(list: Array<{ address: string; programId: string }>, perTx = 10): BuiltTxs {
+    const txs: Transaction[] = [];
+    for (let i = 0; i < list.length; i += perTx) {
+      const tx = new Transaction();
+      for (const a of list.slice(i, i + perTx)) tx.add(closeAccountIx(new PublicKey(a.address), this.owner, new PublicKey(a.programId)));
+      txs.push(tx);
+    }
+    return { txs, extraSigners: new Map(), position: null };
   }
 
   /**
