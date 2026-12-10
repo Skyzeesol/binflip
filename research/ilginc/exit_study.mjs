@@ -92,6 +92,18 @@ async function main() {
   md.push("", "## Bütün ayarlar (eğitim → test, pozisyon başına toplam fayda)", "");
   for (const [rule, r] of Object.entries(res.rules)) for (const g of r.grid) md.push(`- ${rule} ${JSON.stringify(g.prm)}: eğitim ${g.train.totalBenefitPerPosition} (tetik %${g.train.triggeredPct}, daha iyi %${g.train.exitBetterPct}) → test ${g.test.totalBenefitPerPosition} (tetik %${g.test.triggeredPct}, daha iyi %${g.test.exitBetterPct})`);
   fs.writeFileSync(path.join(out, "SUMMARY.md"), md.join("\n") + "\n");
+  // per-position table: every position × every setting in the grid (untriggered rows included)
+  const csv = ["rule,setting,set,position,pool,t_open_utc,t_close_utc,triggered,t_trigger_utc,pnl_at_trigger_pct,token_share_at_trigger_pct,exit_pct_after_cost,pnl_at_close_pct,benefit_pp"];
+  const iso = (t) => new Date(t * 1000).toISOString();
+  for (const [rule, grid] of Object.entries(GRID)) for (const prm of grid) for (const pos of all) {
+    const set = pos.t0 < split ? "train" : "test";
+    const final = pos.path.filter((x) => x[1] != null).at(-1)[1];
+    const tr = trigger(rule, prm, pos);
+    const exit = tr ? tr.pnl - (tr.tok / 100) * (100 + tr.pnl) * (SLIP_PCT / 100) : null;
+    const f3 = (x) => (x == null ? "" : x.toFixed(3));
+    csv.push([rule, JSON.stringify(prm).replace(/,/g, ";"), set, pos.position, pos.pool, iso(pos.t0), iso(pos.tClose ?? pos.path.at(-1)[0]), tr ? 1 : 0, tr ? iso(tr.t) : "", f3(tr?.pnl), f3(tr?.tok), f3(exit), f3(final), tr ? f3(exit - final) : ""].join(","));
+  }
+  fs.writeFileSync(path.join(out, "exit_per_position.csv"), csv.join("\n") + "\n");
   console.log(md.join("\n"));
 }
 
