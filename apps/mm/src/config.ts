@@ -22,6 +22,7 @@ export interface MmConfig {
   staleMs: number;
   /** Live idle exit in seconds; 0 = off (default, see LiveOptions.idleSec). */
   idleExitSec: number;
+  closeEmptyAccountsMin: number;
 }
 
 export class ConfigError extends Error {}
@@ -81,6 +82,8 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     keepDays: int("MM_KEEP_DAYS", 14, 1, 365),
     staleMs: int("MM_STALE_MS", 30_000, 5_000, 600_000),
     idleExitSec: int("MM_IDLE_EXIT_MIN", 0, 0, 1440) * 60,
+    /** Close empty token accounts of unused mints every N minutes (rent back); 0 = off. */
+    closeEmptyAccountsMin: int("MM_CLOSE_EMPTY_ACCOUNTS_MIN", 10, 0, 1440),
   };
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);
   return cfg;

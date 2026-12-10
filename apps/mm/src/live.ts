@@ -54,6 +54,11 @@ export interface LiveOptions {
   leaderCheckMs?: number;
   /** Non-null = our data is stale (reason): no NEW opens; recovery and closes go on. */
   stale?: () => string | null;
+  /**
+   * Close the wallet's empty token accounts (rent back, ~0.002 SOL each) for mints no position,
+   * open or sale uses, at most this often (ms). Off when unset.
+   */
+  closeEmptyAccountsMs?: number;
 }
 
 interface OurPosition {
@@ -81,6 +86,11 @@ interface OurPosition {
    * and no close is built for this position.
    */
   rebalanceInFlight?: { sigs: SentSig[]; range: MmRange; active: number; t: number };
+  /**
+   * Signatures of our CONFIRMED moves. A move claims fees (and may put back less than it took out),
+   * so tokens land in the wallet; their net amount is sold together with the close.
+   */
+  moveSigs?: string[];
 }
 
 /**
@@ -98,6 +108,8 @@ interface PendingSale {
   nextAt: number;
   /** Our close tx signatures (persisted before broadcast): the owed amount is read from them. */
   closeSigs: SentSig[];
+  /** The position's confirmed move signatures: their net token inflow is owed too (claimed fees). */
+  moveSigs?: string[];
   /** A sale requested through the sell file: the owed amount is the wallet balance, read by the sale. */
   manual?: boolean;
   /** Net token outflow of THIS position's close (raw units, decimal string); unset until read. */
@@ -555,6 +567,7 @@ export class LiveMm {
       p.rebalanceInFlight = undefined;
       p.range = range;
       p.lastMoveAt = Math.floor(Date.now() / 1000);
+      (p.moveSigs ??= []).push(...sigs);
       this.save();
       this.record("live", { t, kind: "rebalance", position: p.position, pool: p.pool, active: at, plannedActive: active, distance, range: p.range, held: { x: held.x.toString(), y: held.y.toString() }, sigs });
       await this.syncRange(p, "rebalance");
@@ -579,6 +592,7 @@ export class LiveMm {
     if (out.length && out.every((o) => o === "confirmed")) {
       p.range = f.range;
       p.lastMoveAt = t;
+      (p.moveSigs ??= []).push(...f.sigs.map((x) => x.sig));
       this.record("live", { t, kind: "rebalance_confirmed", position: p.position, pool: p.pool, active: f.active, range: f.range, sigs: f.sigs.map((x) => x.sig) });
       p.rebalanceInFlight = undefined;
       this.save();
@@ -738,6 +752,43 @@ export class LiveMm {
       else if (this.opts.idleSec && mmIdleExpired(p.lastMoveAt, now, this.opts.idleSec)) await this.close(p, "idle_timeout");
     }
     await withTimeout(sales, PREP_TIMEOUT_MS, "sales").catch(() => undefined);
+    await this.closeEmptyAccounts().catch((err) => this.log.warn({ err: (err as Error).message }, "live: empty account close failed"));
+  }
+
+  private lastAccountSweep = 0;
+  private readonly unclosable = new Set<string>(); // close tx failed for these: not retried in this process
+
+  /**
+   * Close the wallet's empty token accounts whose mint nothing of ours uses (rent back). Only when
+   * no open is being prepared or resolved (an open built while the account existed would fail if
+   * it disappeared), and never for a mint with an open position, a close in progress or a sale owed.
+   */
+  private async closeEmptyAccounts(): Promise<void> {
+    const every = this.opts.closeEmptyAccountsMs;
+    if (!every || Date.now() - this.lastAccountSweep < every) return;
+    if (this.pending.size || this.opening.size || this.locks.size || this.selling.size) return; // busy: next tick
+    if (fs.existsSync(this.opts.killFile)) return;
+    this.lastAccountSweep = Date.now();
+    const inUse = new Set<string>([...this.ours.values()].map((p) => p.mintX));
+    for (const x of this.sales.values()) inUse.add(x.mintX);
+    if (this.ours.size || this.sales.size) inUse.add(WSOL_MINT);
+    const all = await withTimeout(this.builder.emptyTokenAccounts(), PREP_TIMEOUT_MS, "empty accounts read");
+    const list = all.filter((a) => !inUse.has(a.mint) && !this.unclosable.has(a.address));
+    if (!list.length) return;
+    const t = Math.floor(Date.now() / 1000);
+    const perTx = 10;
+    for (let i = 0; i < list.length; i += perTx) {
+      const part = list.slice(i, i + perTx);
+      // the state may have changed while we read: re-check before each send
+      if (this.pending.size || this.opening.size || part.some((a) => [...this.ours.values()].some((p) => p.mintX === a.mint))) return;
+      try {
+        const sigs = await withTimeout(this.sendBuilt(this.builder.closeTokenAccounts(part, perTx)), SEND_TIMEOUT_MS, "account close send");
+        this.record("live", { t, kind: "accounts_closed", count: part.length, rentLamports: part.reduce((s, a) => s + a.lamports, 0), mints: part.map((a) => a.mint), sigs });
+      } catch (err) {
+        for (const a of part) this.unclosable.add(a.address);
+        this.record("live", { t, kind: "accounts_close_failed", count: part.length, mints: part.map((a) => a.mint), error: String((err as Error).message).slice(0, 300) });
+      }
+    }
   }
 
   private async close(p: OurPosition, reason: string): Promise<void> {
@@ -764,7 +815,7 @@ export class LiveMm {
     const t = Math.floor(Date.now() / 1000);
     const done = async (kind: string, sigs: string[]) => {
       // One atomic save: the position (with its close intent) goes, the owed sale comes.
-      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], sold: "0" });
+      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0" });
       this.ours.delete(p.leaderPosition); // the only place a close intent is cleared
       this.save();
       this.record("live", { t, kind, reason, position: p.position, pool: p.pool, sigs });
@@ -821,6 +872,25 @@ export class LiveMm {
       confirmed++;
     }
     return { amount, confirmed };
+  }
+
+  /**
+   * Net change of `mint` in our wallet over our confirmed moves of a position (claimed fees, and
+   * whatever a move did not put back; a later move that took some back in counts negative).
+   * A tx that is not readable yet → undefined (wait).
+   */
+  private async moveInflow(sigs: string[], mint: string): Promise<bigint | undefined> {
+    let amount = 0n;
+    const me = this.owner.toBase58();
+    for (const sig of sigs) {
+      const tx = await this.builder.connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+      if (!tx?.meta) return undefined;
+      if (tx.meta.err) continue;
+      const amt = (list: typeof tx.meta.postTokenBalances) =>
+        (list ?? []).filter((b) => b.mint === mint && b.owner === me).reduce((a, b) => a + BigInt(b.uiTokenAmount.amount), 0n);
+      amount += amt(tx.meta.postTokenBalances) - amt(tx.meta.preTokenBalances);
+    }
+    return amount;
   }
 
   /**
@@ -926,8 +996,16 @@ export class LiveMm {
           this.record("live", { t, kind: "sell_skipped", reason: "no_confirmed_close", mint: x.mintX, position });
           return;
         }
-        x.amount = (d.amount > 0n ? d.amount : 0n).toString();
+        const fromClose = d.amount > 0n ? d.amount : 0n;
+        let fromMoves = 0n;
+        if (x.moveSigs?.length) {
+          const m = await this.moveInflow(x.moveSigs, x.mintX);
+          if (m === undefined) return retryLater("move txs not readable yet");
+          fromMoves = m > 0n ? m : 0n;
+        }
+        x.amount = (fromClose + fromMoves).toString();
         this.save();
+        this.record("live", { t, kind: "sell_amount", mint: x.mintX, position, amount: x.amount, fromClose: fromClose.toString(), fromMoves: fromMoves.toString(), moves: x.moveSigs?.length ?? 0 });
       }
       const owed = BigInt(x.amount) - BigInt(x.sold);
       if (owed <= 0n) {

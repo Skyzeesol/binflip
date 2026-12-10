@@ -14,13 +14,14 @@ export const TOKEN = "TokenMint1111111111111111111111111111111111";
 export const WSOL = "So11111111111111111111111111111111111111112";
 export const addr = (n: number) => new PublicKey(new Uint8Array(32).fill((n % 250) + 1)).toBase58();
 
-type Kind = "open" | "rebalance" | "close" | "swap";
+type Kind = "open" | "rebalance" | "close" | "swap" | "closeAccounts";
 export type Behaviour = "ok" | "lost" | "pending" | "fail" | "hang" | "landed_hang";
 type Tx =
   | { kind: "open"; position: string; pool: string; lower: number; upper: number; lamports: bigint; spend: bigint }
   | { kind: "rebalance"; position: string; lower: number; upper: number }
   | { kind: "close"; position: string }
-  | { kind: "swap"; mint: string; amountIn: bigint; route: "jupiter" | "pool" };
+  | { kind: "swap"; mint: string; amountIn: bigint; route: "jupiter" | "pool" }
+  | { kind: "closeAccounts"; accounts: string[] };
 
 interface SigRec {
   status: "confirmed" | "failed" | "processed" | "absent";
@@ -46,7 +47,12 @@ export class FakeChain {
   poolSwapCapacity = 10n ** 30n;
   binStep = 100;
   /** Behaviour queue per tx kind; empty = "ok". */
-  behaviours: Record<Kind, Behaviour[]> = { open: [], rebalance: [], close: [], swap: [] };
+  behaviours: Record<Kind, Behaviour[]> = { open: [], rebalance: [], close: [], swap: [], closeAccounts: [] };
+  /** Token a move claims into the wallet (fees). */
+  moveReleasesToken = 0n;
+  /** Wallet token accounts: address → mint (balance comes from `tokens`). */
+  tokenAccounts = new Map<string, string>();
+  closedAccounts: string[] = [];
   /** Token released by a close (X side of the position). */
   closeReleasesToken = 1000n;
   /** Transient token-balance answers: queue of "error" | "zero" served before the real value. */
@@ -143,6 +149,8 @@ export class FakeChain {
         if (g === "hang") await new Promise(() => {}); // the RPC never answers
         return c.token(mint);
       },
+      emptyTokenAccounts: async () => [...c.tokenAccounts.entries()].filter(([, m]) => c.token(m) === 0n).map(([address, mint]) => ({ address, mint, programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", lamports: 2_039_280 })),
+      closeTokenAccounts: (list: Array<{ address: string }>) => ({ txs: [{ kind: "closeAccounts", accounts: list.map((a) => a.address) } as Tx], extraSigners: new Map(), position: null }),
       swapTokenToSol: async (p: { amount: bigint }) => {
         const take = p.amount < c.poolSwapCapacity ? p.amount : c.poolSwapCapacity; // consumedInAmount
         return { built: { txs: [{ kind: "swap", mint: mintX, amountIn: take, route: "pool" } as Tx], extraSigners: new Map(), position: null }, outLamports: take, minOutLamports: take, impactBps: 0 };
@@ -214,6 +222,10 @@ export class FakeChain {
     } else if (tx.kind === "rebalance") {
       const a = this.accounts.get(tx.position);
       if (a) { a.lower = tx.lower; a.upper = tx.upper; }
+      if (this.moveReleasesToken) {
+        this.tokens.set(TOKEN, this.token(TOKEN) + this.moveReleasesToken);
+        r.tokenDelta = this.moveReleasesToken;
+      }
     } else if (tx.kind === "close") {
       const a = this.accounts.get(tx.position);
       if (!a) { r.status = "failed"; return; }
@@ -222,6 +234,8 @@ export class FakeChain {
       r.tokenDelta = this.closeReleasesToken;
       this.sol += a.y;
       r.solDelta = a.y;
+    } else if (tx.kind === "closeAccounts") {
+      for (const a of tx.accounts) { this.tokenAccounts.delete(a); this.closedAccounts.push(a); this.sol += 2_039_280n; }
     } else {
       const take = tx.amountIn <= this.token(tx.mint) ? tx.amountIn : this.token(tx.mint);
       this.tokens.set(tx.mint, this.token(tx.mint) - take);
