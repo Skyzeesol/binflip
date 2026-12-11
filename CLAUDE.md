@@ -579,7 +579,7 @@ Kullanıcı: İlginç (BviQ) market-making motorunun adı **SkySpeedBot** (eski 
 ## 33b. Cüzdan rotasyonu hızlandı (11 Aralık 2026)
 
 - İbrahim bildirdi, `rotation_watch.mjs` ile doğrulandı: A ailesi (GcEZ) BviQ → 9BeSx → **6DkpcSfJiSGXY5p7FrWDaMhS2uoiVpDU6P9nS7X44ymV** (10 Ara 03:04'ten beri; 9BeSx 10 Ara 02:53'ten sonra yeni pozisyon açmadı, eldekileri taşıyıp kapatıyor). B ailesi (3vc8) HGhR → AhWZ → Fce8 → 3yUL → **5Gk33NtW9LmedSRQ5jz3wUCvv27GKD4JLjJVPYuBS6hJ** (10 Ara 18:56). A ~2 günde, B 15–28 saatte bir değişiyor. 7 Ara 16:00'dan beri saatte 35–70 açılış, pozisyon başına 5–9 taşıma, tutma 30–60 dk.
-- Pilot 10 Ara 22:00'dan beri boştaydı (CARDS kapandı, açık pozisyon yok); lider değişimi kullanıcının adımı.
+- Pilot 10 Ara 22:00'dan beri boştaydı (CARDS kapandı). 11 Ara ~16:55 UTC'de kullanıcı `MM_LEADER=6Dkp…` ile yeniden başlattı (eski feed `leader-feed.9BeSx.json`); hemen ilk kopyayı açtı (MET-SOL, bin step 5, 20 bin).
 - **Pilotta bin array kirası hiç ödenmedi** (1.471 işlem, 73 açılış): lider havuza bizden önce girdiği için bin array'ler zaten var. Açılıştaki kira pozisyon kirası (kapanışta döner) + token hesapları (artık boş hesap kapatma ile döner). BviQ dönemi kopya başına −%2,6 = maliyet −%0,9 (işlem ücreti + dönmemiş token hesabı kirası) + LP/satış sonucu −%1,7; 62 kopyanın 22'sinde satılmamış token kaldı (değeri nete dahil değil; fee token düzeltmesiyle giderildi). Tablo: scratchpad `ans/pilot/pilot_open_rent.csv`.
 
 ## 34. Bin bazlı fee motoru + İbrahim paketi analizleri (10 Aralık 2026)
