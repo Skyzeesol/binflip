@@ -255,6 +255,11 @@ export class LiveMm {
     return this.ours.size + this.inFlight();
   }
 
+  /** Leader positions we hold a copy of, are opening or preparing to open (who to keep following). */
+  leaderPositions(): string[] {
+    return [...new Set([...this.ours.keys(), ...this.opening.keys(), ...this.pending.keys()])];
+  }
+
   private save(): void {
     const st = { positions: [...this.ours.values()], opening: [...this.opening.values()], sales: [...this.sales.values()] };
     fs.writeFileSync(this.opts.stateFile + ".tmp", JSON.stringify(st, null, 1));

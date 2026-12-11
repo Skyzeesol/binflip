@@ -129,6 +129,28 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 - Yeni açılışlar, izlenen **bütün** cüzdanlar okunabildiğinde açılır: biri okunamazsa onun kapanışları görülemeyeceği için yeni açılış durur (`stale_data`), açık pozisyonlar yönetilmeye devam eder.
 - Değişiklikten sonra servis bot boştayken yeniden başlatılır (`up -d --force-recreate mm`); başlangıç satırında `leaders` listesi görünür.
 
+### Otomatik lider takibi (`MM_LEADER_FUNDERS`)
+
+Operatör 1–2 günde bir yeni bot cüzdanına geçiyor (A ailesi: BviQ → 9BeSx → 6Dkp, fon cüzdanı `GcEZ…`; B ailesi: HGhR → AhWZ → Fce8 → 3yUL → 5Gk3, fon cüzdanı `3vc8…`). Geçiş her seferinde aynı: eski cüzdan açmayı bırakır, fon cüzdanı **yeni** bir cüzdana SOL gönderir, yeni cüzdan 3–26 dk sonra açmaya başlar.
+
+```bash
+printf 'MM_LEADER_FUNDERS=GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4\n' >> .env.mm
+```
+
+- Servis fon cüzdanının giden SOL'ünü 30 sn'de bir okur (`MM_LEADER_FUNDER_POLL_MS`). En az 0,5 SOL (`MM_LEADER_FUND_MIN_SOL`) alan ve **fonlamadan önce geçmişi olmayan** (1 saatten eski işlemi yok) bir cüzdan, fonlama işleminden itibaren lider olarak izlenmeye başlar. Eski cüzdan izlenmeye devam eder (açık kopyalarının kapanışları için).
+- Fon cüzdanı adına sadece operatör imza atabildiği için başkası bu yolla lider ekleyemez. Geçmişi olan adresler (borsa, operatörün başka cüzdanları) eklenmez (`funding_rejected`).
+- Bu yolla bulunan cüzdanın açılışı sadece motorun şekline uyuyorsa kopyalanır: genişlik = round(100 / bin step) (`open_not_engine_shape`).
+- En fazla `MM_LEADERS_MAX` (varsayılan 4) cüzdan izlenir. Fazlası olunca, elimizde kopyası olmayan ve en uzun süredir açılış yapmayan cüzdan bırakılır (`leader_dropped`). Kopyası olan cüzdan bırakılmaz.
+- İlk çalışmada fon cüzdanının geçmişi taranmaz, "şu andan" başlanır. O anda aktif olan cüzdan `MM_LEADER` ile verilir.
+- Bulunan cüzdanlar `mm-data/leader-discovery.json` dosyasında tutulur; yeniden başlatmada `.env.mm`'i değiştirmeye gerek kalmaz.
+- Kayıtlar `mm-data/leaders.<gün>.jsonl`: `leader_found`, `leader_added`, `leader_dropped`, `funding_rejected`, `over_limit`, `open_not_engine_shape`.
+- Birden çok cüzdan izlenirken aynı havuzda en fazla bir pozisyonumuz olur (yukarıda).
+- Doğrulama (11 Aralık, gerçek zincir, imleçler 7 Aralık 21:00'e alınarak): 9BeSx, 6Dkp, AhWZ, Fce8, 3yUL ve 5Gk3'ün hepsi fonlandıkları işlemde bulundu; yanlış ekleme yok.
+
+```bash
+grep -h . mm-data/leaders.*.jsonl | tail -5
+```
+
 ## Durdurma
 
 | Ne istiyorsun | Komut |

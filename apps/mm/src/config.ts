@@ -29,6 +29,15 @@ export interface MmConfig {
   /** Live idle exit in seconds; 0 = off (default, see LiveOptions.idleSec). */
   idleExitSec: number;
   closeEmptyAccountsMin: number;
+  /**
+   * Automatic leader discovery (leaderDiscovery.ts): the operator's funding wallets. Empty = off.
+   * A fresh wallet funded with at least `fundMinLamports` from one of them is followed too.
+   */
+  leaderFunders: string[];
+  fundMinLamports: bigint;
+  funderPollMs: number;
+  /** At most this many wallets followed at once (configured + found); over it the least active idle one is dropped. */
+  leadersMax: number;
 }
 
 export class ConfigError extends Error {}
@@ -77,6 +86,16 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
       errors.push(`${leaderVar}: ${JSON.stringify(l)} is not a public key`);
     }
   }
+  const leaderFunders = [...new Set((env.MM_LEADER_FUNDERS ?? "").split(",").map((x) => x.trim()).filter(Boolean))];
+  if (leaderFunders.length > 4) errors.push(`MM_LEADER_FUNDERS: at most 4 wallets (got ${leaderFunders.length})`);
+  for (const f of leaderFunders) {
+    try {
+      new PublicKey(f);
+    } catch {
+      errors.push(`MM_LEADER_FUNDERS: ${JSON.stringify(f)} is not a public key`);
+    }
+    if (leaders.includes(f)) errors.push(`MM_LEADER_FUNDERS: ${f} is also a followed leader`);
+  }
   const cfg: MmConfig = {
     leader: leaders[0] ?? "",
     leaders,
@@ -97,7 +116,12 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     idleExitSec: int("MM_IDLE_EXIT_MIN", 0, 0, 1440) * 60,
     /** Close empty token accounts of unused mints every N minutes (rent back); 0 = off. */
     closeEmptyAccountsMin: int("MM_CLOSE_EMPTY_ACCOUNTS_MIN", 10, 0, 1440),
+    leaderFunders,
+    fundMinLamports: sol("MM_LEADER_FUND_MIN_SOL", 0.5, 0.01, 1000),
+    funderPollMs: int("MM_LEADER_FUNDER_POLL_MS", 30_000, 5_000, 600_000),
+    leadersMax: int("MM_LEADERS_MAX", 4, 1, 6),
   };
+  if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);
   return cfg;
 }
