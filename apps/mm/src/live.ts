@@ -39,6 +39,8 @@ export interface LiveOptions {
   killFile: string;
   /** If this file exists, every open position is closed (and its token sold). */
   closeAllFile: string;
+  /** At most one of our positions per pool (set when several leader wallets are followed; see poolTaken). */
+  onePerPool?: boolean;
   /** Sell requests for tokens sitting in the wallet (see takeSellRequests). */
   sellFile?: string;
   /**
@@ -313,7 +315,20 @@ export class LiveMm {
    * signal for the same leader position is dropped. `closeRequested` records a leader close that
    * arrives while our open is still in flight: before sending we cancel, after it lands we close.
    */
-  private readonly pending = new Map<string, { closeRequested: boolean; reason?: string; sent: boolean }>();
+  private readonly pending = new Map<string, { closeRequested: boolean; reason?: string; sent: boolean; pool: string }>();
+
+  /**
+   * Pools we hold, are opening or are preparing to open. İlginç's operator runs two wallets that
+   * open the SAME pool within seconds of each other (8 Dec: 28 of 63 opens); following both must
+   * not put two of our positions in one pool (twice the risk in one token, two engines moving
+   * liquidity in the same bins).
+   */
+  private poolTaken(pool: string): boolean {
+    for (const p of this.ours.values()) if (p.pool === pool) return true;
+    for (const o of this.opening.values()) if (o.pool === pool) return true;
+    for (const s of this.pending.values()) if (s.pool === pool) return true;
+    return false;
+  }
 
   get pendingCount(): number {
     return this.inFlight();
@@ -335,7 +350,8 @@ export class LiveMm {
     const stale = this.opts.stale?.();
     if (stale) return skip("stale_data", { why: stale });
     if (this.ours.size + this.inFlight() >= this.opts.maxPositions) return skip("max_positions");
-    const slot = { closeRequested: false, sent: false } as { closeRequested: boolean; reason?: string; sent: boolean };
+    if (this.opts.onePerPool && this.poolTaken(e.pool)) return skip("same_pool");
+    const slot = { closeRequested: false, sent: false, pool: e.pool } as { closeRequested: boolean; reason?: string; sent: boolean; pool: string };
     this.pending.set(e.leaderPosition, slot); // reservation: from here on every exit path must release it
     try {
       const info = await withTimeout(this.builder.poolInfo(e.pool), PREP_TIMEOUT_MS, "pool read");

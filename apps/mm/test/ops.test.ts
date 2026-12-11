@@ -23,6 +23,15 @@ describe("settings are validated before anything starts", () => {
     expect(() => parseMmConfig({ MM_COMMITMENT: "finalised" })).toThrow(/MM_COMMITMENT/);
     expect(() => parseMmConfig({ MM_LEADER: "not-a-key" })).toThrow(/MM_LEADER/);
   });
+  it("several leaders: MM_LEADERS (comma list), deduplicated, each a public key; not together with MM_LEADER", () => {
+    const A = "9BeSxFxjzrp7aMqWNYDavpMicPqCBaJWatknUkhPQoP2", B = "AhWZfMBsTagFgscRfv9fLZZEzEhbM7uo2jwJVq9eXhVQ";
+    expect(parseMmConfig({ MM_LEADERS: `${A}, ${B},${A}` })).toMatchObject({ leaders: [A, B], leader: A });
+    expect(parseMmConfig({ MM_LEADER: A })).toMatchObject({ leaders: [A], leader: A });
+    expect(parseMmConfig({}).leaders).toEqual(["BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU"]);
+    expect(() => parseMmConfig({ MM_LEADERS: `${A},nope` })).toThrow(/MM_LEADERS.*nope/);
+    expect(() => parseMmConfig({ MM_LEADERS: A, MM_LEADER: B })).toThrow(/both set/);
+    expect(() => parseMmConfig({ MM_LEADERS: " , " })).toThrow(/no wallet/);
+  });
   it("defaults are valid and typed", () => {
     const c = parseMmConfig({});
     expect(c).toMatchObject({ maxPositions: 3, lotLamports: 100_000_000n, reserveLamports: 150_000_000n, live: false, commitment: "processed" });
