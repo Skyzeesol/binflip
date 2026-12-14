@@ -9,6 +9,7 @@ import {
   DammTxBuilder,
   binsForRange,
   exitBps,
+  autoReopenFrom,
   createConnection,
   type BuiltTxs,
   type Config,
@@ -135,6 +136,7 @@ export function startManualOpen(p: {
       slBounceBps: exitBps(j.slBounceBps),
       hardStopBps: exitBps(j.hardStopBps),
       oorAboveMinutes: exitBps(j.oorAboveMinutes),
+      autoReopen: autoReopenFrom(j) as never,
       exitRulesSaved: true,
     } as const;
     const where = j.protocol === "dlmm" ? `bin ${lower}..${upper} (${j.lowerPct}%..${j.upperPct}%), ${j.strategy}` : "DAMM V2";

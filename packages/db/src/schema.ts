@@ -319,6 +319,8 @@ export const positions = pgTable(
     slBounceBps: integer("sl_bounce_bps"),
     hardStopBps: integer("hard_stop_bps"),
     oorAboveMinutes: integer("oor_above_minutes"),
+    /** AUTO reopen (core AutoReopen): { left, sizing, job } — the open request to repeat after an exit. NULL = off. */
+    autoReopen: jsonb("auto_reopen").$type<Record<string, unknown>>(),
     /** Exit memory between manager reads (core ExitState): armed bounce low, last PnL, above-range since. */
     exitState: jsonb("exit_state").$type<Record<string, unknown>>(),
     exitRulesSaved: boolean("exit_rules_saved").notNull().default(false),

@@ -16,6 +16,7 @@ import {
   type ExitState,
   type ManagedPosition,
 } from "./manage.js";
+import { autoReopenFrom, reopenJob } from "./reopen.js";
 
 const SOL = 1e9;
 
@@ -183,5 +184,34 @@ describe("sell styles", () => {
     expect(d.do === "flip" && d.ask.to).toBe(0);
     expect(flipParamsFrom({ sellStyle: "ladder" }).sellStyle).toBe("ladder");
     expect(flipParamsFrom({ sellStyle: "nope" }).sellStyle).toBe("above_price");
+  });
+});
+
+describe("AUTO reopen", () => {
+  const job = { userId: "u", requestId: "r1", origin: "panel" as const, protocol: "dlmm" as const, pool: "P", lamports: "500000000", lowerPct: -50, upperPct: 0, strategy: "bid_ask" as const, managementMode: "staged_flip" as const, feeMode: "compound" as const, chatId: "c" };
+
+  it("stores the open request without its id, chat or counter; off when no repeats", () => {
+    const a = autoReopenFrom({ ...job, autoReopen: { left: 3, sizing: "dynamic" } })!;
+    expect(a).toMatchObject({ left: 3, sizing: "dynamic" });
+    expect(a.job).not.toHaveProperty("requestId");
+    expect(a.job).not.toHaveProperty("chatId");
+    expect(autoReopenFrom(job)).toBeNull();
+    expect(autoReopenFrom({ ...job, autoReopen: { left: 0, sizing: "fixed" } })).toBeNull();
+  });
+
+  it("reopens only after TP / trailing / out of range above, one request per closed position, counting down", () => {
+    const a = autoReopenFrom({ ...job, autoReopen: { left: 2, sizing: "fixed" } });
+    const r = reopenJob(a, "pos1", "take_profit", 700_000_000)!;
+    expect(r).toMatchObject({ requestId: "reopen_pos1", lamports: "500000000", autoReopen: { left: 1, sizing: "fixed" } });
+    expect(reopenJob(a, "pos1", "stop_loss", 1)).toBeNull();
+    expect(reopenJob(a, "pos1", "hard_stop", 1)).toBeNull();
+    expect(reopenJob(a, "pos1", "manual", 1)).toBeNull();
+    expect(reopenJob({ ...a, left: 0 }, "pos1", "take_profit", 1)).toBeNull();
+    expect(reopenJob(null, "pos1", "take_profit", 1)).toBeNull();
+  });
+
+  it("dynamic sizing reopens with what the position was worth at close", () => {
+    const a = autoReopenFrom({ ...job, autoReopen: { left: 1, sizing: "dynamic" } });
+    expect(reopenJob(a, "p", "trailing_stop", 612_345_678.9)!.lamports).toBe("612345678");
   });
 });

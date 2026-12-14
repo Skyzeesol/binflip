@@ -27,6 +27,9 @@ import {
   type ManagementMode,
   readLivePosition,
   NO_EXITS,
+  REOPEN_DELAY_MS,
+  reopenJob,
+  type OpenJob,
   closeReasonTr,
   advanceExitState,
   exitRulesOf,
@@ -46,6 +49,15 @@ import {
 import { createDb, positionActivity, schema, type Db } from "@binflip/db";
 
 const TICK_MS = Number(process.env.MANAGER_TICK_MS ?? 30_000);
+/**
+ * Adaptive cadence (Met Flipper: 20 s active / 60 s quiet): when an active bin of a managed pool moved since the
+ * last tick, the next tick comes after MANAGER_FAST_TICK_MS instead, so exits and flips follow a moving price.
+ */
+const FAST_TICK_MS = Math.min(TICK_MS, Number(process.env.MANAGER_FAST_TICK_MS ?? 15_000));
+/** AUTO reopen requests (dry-run closes happen here; live closes in the executor). */
+let opens: Queue<OpenJob>;
+/** Active bin per pool on the last tick. */
+const lastActive = new Map<string, number>();
 /** After an open or any transaction on a position, reads are not trusted for exits/flips for this long. */
 const SETTLE_MS = Number(process.env.MANAGER_SETTLE_MS ?? 90_000);
 /** Exit reason seen on the last read, per position (exits need two consecutive reads). */
@@ -81,13 +93,17 @@ await runService("manager", async ({ config, log }) => {
   const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
   const notifications = new Queue<NotificationJob>(QUEUES.NOTIFICATIONS, { connection });
   const management = new Queue<ManagementJob>(QUEUES.MANAGEMENT, { connection });
+  opens = new Queue<OpenJob>(QUEUES.OPEN, { connection });
   // Read-only: the owner key is irrelevant for price/position reads.
   const builder = new DlmmTxBuilder(createConnection(config.SOLANA_RPC_URL), PublicKey.default);
   const dryRun = config.mode === "dry_run";
   const rpc = new SolanaRpc(config.SOLANA_RPC_URL, { retries: 3 });
 
   let running = false;
+  let stopped = false;
   let ticks = 0;
+  let moved = false;
+  let timer: NodeJS.Timeout | null = null;
   const notifyFn = (userId: string, text: string) => notifications.add("notify", { userId, text, kind: "manage" }, { removeOnComplete: 1000 }).then(() => undefined);
   const tick = async () => {
     if (running) return;
@@ -97,7 +113,7 @@ await runService("manager", async ({ config, log }) => {
       if (!dryRun && ticks++ % Math.max(1, Math.round(300_000 / TICK_MS)) === 0) {
         await discoverManual(db, builder, log, notifyFn).catch((err) => log.warn({ err: (err as Error).message }, "discovery failed"));
       }
-      await manageAll(
+      moved = await manageAll(
         db,
         builder,
         dryRun,
@@ -114,8 +130,11 @@ await runService("manager", async ({ config, log }) => {
       running = false;
     }
   };
-  const timer = setInterval(() => void tick(), TICK_MS);
-  void tick();
+  const loop = async () => {
+    await tick();
+    if (!stopped) timer = setTimeout(() => void loop(), moved ? FAST_TICK_MS : TICK_MS);
+  };
+  void loop();
 
   // Smart LP index (market data for the Smart LP and Discover pages), every 30 min by default.
   const smart = new SmartLpIndexer(db, config.SOLANA_RPC_URL, log);
@@ -126,7 +145,7 @@ await runService("manager", async ({ config, log }) => {
   await ping();
   return {
     checks: { postgres: ping, redis: async () => void (await connection.ping()) },
-    cleanups: [() => clearInterval(timer), () => smartTimer && clearInterval(smartTimer), () => close(), async () => void (await connection.quit()), () => notifications.close(), () => management.close()],
+    cleanups: [() => { stopped = true; if (timer) clearTimeout(timer); }, () => smartTimer && clearInterval(smartTimer), () => close(), async () => void (await connection.quit()), () => notifications.close(), () => management.close(), () => opens.close()],
   };
 });
 
@@ -138,7 +157,7 @@ async function manageAll(
   notify: (userId: string, text: string) => Promise<void>,
   management: Queue<ManagementJob>,
   compoundMin: bigint,
-) {
+): Promise<boolean> {
   if (dryRun) {
     // LP Agent: an empty copy whose funding never came is closed after ~1 minute.
     const stale = await db
@@ -159,7 +178,7 @@ async function manageAll(
     .leftJoin(schema.copySettings, eq(schema.copySettings.leaderId, schema.positions.leaderId))
     .leftJoin(schema.leaders, eq(schema.leaders.id, schema.positions.leaderId))
     .where(and(eq(schema.positions.state, "ACTIVE"), eq(schema.positions.dryRun, dryRun), inArray(schema.positions.protocol, ["dlmm"])));
-  if (!rows.length) return;
+  if (!rows.length) return false;
 
   const pools = new Map<string, PoolInfo>();
   for (const pool of new Set(rows.map((r) => r.positions.pool))) {
@@ -171,6 +190,12 @@ async function manageAll(
   }
 
   const manual = new Map((await db.select().from(schema.manualSettings)).map((m) => [m.userId, m]));
+  let moved = false;
+  for (const [pool, info] of pools) {
+    const prev = lastActive.get(pool);
+    if (prev !== undefined && prev !== info.activeBinId) moved = true;
+    lastActive.set(pool, info.activeBinId);
+  }
 
 
   for (const { positions: pos, copy_settings: copySet, leaders: leader } of rows) {
@@ -238,6 +263,11 @@ async function manageAll(
         .where(eq(schema.positions.id, pos.id));
       await record(db, pos, `close_${pos.id}`, "close", d);
       await notify(pos.userId, `[DENEME] ${label}: ${reasonTr(d.reason)} → pozisyonu kapatırdım (PnL %${(d.pnlBps / 100).toFixed(2)}, ${(d.valueY / 1e9).toFixed(4)} SOL)`);
+      const again = reopenJob(pos.autoReopen, pos.id, d.reason, d.valueY);
+      if (again) {
+        await opens.add("open", again, { jobId: `open_${again.requestId}`, delay: REOPEN_DELAY_MS, attempts: 1, removeOnComplete: { age: 86_400 } });
+        await notify(pos.userId, `[DENEME] ${label}: AUTO açık → aynı havuzda 1 dk sonra yeniden açılırdı (kalan ${again.autoReopen?.left ?? 0} tekrar).`);
+      }
       log.info({ position: pos.id, reason: d.reason, pnlBps: d.pnlBps }, "close (dry-run)");
       continue;
     }
@@ -248,6 +278,7 @@ async function manageAll(
       .where(eq(schema.positions.id, pos.id));
     await snapshot(db, pos, d.valueY);
   }
+  return moved;
 }
 
 /** Pool tokens and bin geometry for the portfolio (range vs price, token names). */

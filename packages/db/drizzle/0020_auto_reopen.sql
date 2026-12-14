@@ -1,0 +1,1 @@
+ALTER TABLE "positions" ADD COLUMN "auto_reopen" jsonb;

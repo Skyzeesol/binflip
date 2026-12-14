@@ -255,6 +255,8 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
     slBouncePct: z.number().min(0).max(100).nullable().optional(),
     hardStopPct: z.number().min(0).max(100).nullable().optional(),
     oorAboveMinutes: z.number().int().min(0).max(10_080).nullable().optional(),
+    autoReopenCount: z.number().int().min(0).max(50).optional(),
+    autoReopenSizing: z.enum(["fixed", "dynamic"]).optional(),
   });
 
   app.post("/v1/pools/:address/open", async (req, reply) => {
@@ -289,6 +291,8 @@ export function toOpenJob(
     slBouncePct?: number | null;
     hardStopPct?: number | null;
     oorAboveMinutes?: number | null;
+    autoReopenCount?: number;
+    autoReopenSizing?: "fixed" | "dynamic";
   },
   origin: "panel" | "telegram",
   chatId?: string,
@@ -316,6 +320,7 @@ export function toOpenJob(
     slBounceBps: bps(b.slBouncePct),
     hardStopBps: bps(b.hardStopPct),
     oorAboveMinutes: b.oorAboveMinutes && b.oorAboveMinutes > 0 ? b.oorAboveMinutes : null,
+    ...(b.autoReopenCount && b.autoReopenCount > 0 ? { autoReopen: { left: b.autoReopenCount, sizing: b.autoReopenSizing ?? "fixed" } } : {}),
     ...(chatId ? { chatId } : {}),
   };
 }

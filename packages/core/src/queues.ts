@@ -104,6 +104,8 @@ export interface OpenJob {
   slBounceBps?: number | null;
   hardStopBps?: number | null;
   oorAboveMinutes?: number | null;
+  /** AUTO: reopen the same pool after a profitable / neutral exit, `left` more times (see core/strategy/reopen.ts). */
+  autoReopen?: { left: number; sizing: "fixed" | "dynamic" };
   /** Telegram chat to answer when it lands. */
   chatId?: string;
 }

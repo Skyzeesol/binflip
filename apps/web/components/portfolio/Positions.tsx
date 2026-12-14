@@ -200,6 +200,8 @@ export function OpenPositions({ list, actions }: { list: PfPosition[]; actions: 
                       <button className="exits-badge" onClick={(e) => (e.stopPropagation(), actions.exits(p))}>
                         {p.exits.takeProfitPct || p.exits.stopLossPct ? `TP ${p.exits.takeProfitPct ?? "—"}% · SL ${p.exits.stopLossPct ?? "—"}%` : "Set"}
                       </button>
+                      {p.exits.slArmedLowPct != null && <div className="small neg" title="Stop after bounce kuruldu: dipten tepki bekleniyor">SL armed · dip %{p.exits.slArmedLowPct.toFixed(1)}</div>}
+                      {p.autoReopen && p.autoReopen.left > 0 && <div className="small muted" title="Kâr/nötr çıkıştan sonra aynı havuzda yeniden açılır">AUTO ×{p.autoReopen.left}</div>}
                     </td>
                     <td className="num"><ActionMenu items={actions.menu(p)} /></td>
                   </tr>

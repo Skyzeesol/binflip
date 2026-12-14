@@ -1,4 +1,4 @@
-import { Worker, type Job, type Queue } from "bullmq";
+import { Queue, Worker, type Job } from "bullmq";
 import type { Redis } from "ioredis";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -9,6 +9,9 @@ import {
   feesTakenOutLamports,
   readLivePosition,
   NO_EXITS,
+  REOPEN_DELAY_MS,
+  reopenJob,
+  type OpenJob,
   askAbove,
   closeReasonTr,
   advanceExitState,
@@ -56,6 +59,17 @@ export function startManagement(p: {
   const { db, builder, sender, config, log } = p;
   const notify = (userId: string, text: string) => p.notifications.add("notify", { userId, text, kind: "manage" }, { removeOnComplete: 1000 });
   const opts = (onSignature: (s: string) => Promise<void>) => ({ priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
+
+  const opens = new Queue<OpenJob>(QUEUES.OPEN, { connection: p.connection });
+  /** AUTO reopen after an exit (see core reopen.ts). Never fails the close. */
+  const maybeReopen = async (pos: typeof schema.positions.$inferSelect, reason: string, valueLamports: number | null, label: string) => {
+    const job = reopenJob(pos.autoReopen, pos.id, reason, valueLamports);
+    if (!job) return;
+    await opens
+      .add("open", job, { jobId: `open_${job.requestId}`, delay: REOPEN_DELAY_MS, attempts: 1, removeOnComplete: { age: 86_400 } })
+      .then(() => notify(pos.userId, `🔁 ${label}: AUTO açık, aynı havuzda 1 dk sonra yeniden açılacak (${(Number(job.lamports) / 1e9).toFixed(4)} SOL, kalan ${job.autoReopen?.left ?? 0} tekrar).`))
+      .catch((err) => log.warn({ position: pos.id, err: (err as Error).message }, "auto reopen enqueue failed"));
+  };
 
   const worker = new Worker<ManagementJob>(
     QUEUES.MANAGEMENT,
@@ -174,6 +188,7 @@ export function startManagement(p: {
       }
       const pnl = d && d.do === "close" ? ` (PnL %${(d.pnlBps / 100).toFixed(2)})` : "";
       await notify(pos.userId, `[CANLI] ${label}: ${closeReasonTr(j.reason)} ile kapatıldı${pnl}${received > 0n ? ", token SOL'e çevrilmek üzere kuyrukta" : ""}`);
+      await maybeReopen(pos, j.reason, d && d.do === "close" ? d.valueY : null, label);
       return { closed: true };
     }
 
@@ -482,5 +497,5 @@ export function startManagement(p: {
     return { done: true };
   }
 
-  return { close: () => worker.close() };
+  return { close: async () => { await worker.close(); await opens.close(); } };
 }

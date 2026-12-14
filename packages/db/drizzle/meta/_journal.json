@@ -141,6 +141,13 @@
       "when": 1797289692397,
       "tag": "0019_exit_bounce_hard_oor",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797290257200,
+      "tag": "0020_auto_reopen",
+      "breakpoints": true
     }
   ]
 }

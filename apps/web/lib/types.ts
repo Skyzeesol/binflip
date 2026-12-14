@@ -141,6 +141,8 @@ export interface PfPosition {
     /** Price above the range since (ISO); null = in range or below. */
     oorAboveSince?: string | null;
   };
+  /** AUTO reopen: null = not opened with AUTO. */
+  autoReopen?: { left: number; sizing: "fixed" | "dynamic" } | null;
   flips: number | null;
   openedAt: string;
   closedAt: string | null;

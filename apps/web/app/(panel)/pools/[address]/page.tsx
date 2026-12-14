@@ -158,6 +158,8 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
   const [bounce, setBounce] = useState("");
   const [hard, setHard] = useState("");
   const [oor, setOor] = useState("");
+  const [reopen, setReopen] = useState("");
+  const [reopenSizing, setReopenSizing] = useState<"fixed" | "dynamic">("fixed");
   const [est, setEst] = useState<Estimate | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -223,6 +225,8 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         slBouncePct: num(bounce),
         hardStopPct: num(hard),
         oorAboveMinutes: num(oor),
+        autoReopenCount: Math.max(0, Math.min(50, Math.round(Number(reopen) || 0))) || undefined,
+        autoReopenSizing: reopenSizing,
       });
       setMsg({ ok: true, text: r.mode === "live" ? "Pozisyon açma kuyruğa alındı. Açılınca Telegram'a bildirim gelir." : "Deneme modu: pozisyon kaydedildi ve simüle edilecek (zincire işlem gitmez)." });
       setTimeout(p.onOpened, 2500);
@@ -313,6 +317,10 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         <label className="field small" title="SL'ye inince hemen satma; PnL dipten bu kadar puan toparlanınca kapat">Bounce (puan)<input type="number" placeholder="—" value={bounce} onChange={(e) => setBounce(e.target.value)} /></label>
         <label className="field small" title="Beklemeden kapanış zararı; SL'den derin olmalı">Hard stop %<input type="number" placeholder="—" value={hard} onChange={(e) => setHard(e.target.value)} /></label>
         <label className="field small" title="Fiyat aralığın üstünde bu kadar dakika kalırsa kapat">OOR above dk<input type="number" placeholder="—" value={oor} onChange={(e) => setOor(e.target.value)} /></label>
+      </div>
+      <div className="row3">
+        <label className="field small" title="TP, trailing ya da aralık üstü süresiyle kapanınca aynı havuzda aynı ayarlarla yeniden aç. SL/hard stop'tan sonra açılmaz.">AUTO reopen ×<input type="number" min={0} max={50} placeholder="kapalı" value={reopen} onChange={(e) => setReopen(e.target.value)} /></label>
+        <label className="field small">Reopen size<select value={reopenSizing} onChange={(e) => setReopenSizing(e.target.value as "fixed" | "dynamic")}><option value="fixed">Fixed (ilk tutar)</option><option value="dynamic">Dynamic (kapanış değeri)</option></select></label>
       </div>
 
       <div className="cost">

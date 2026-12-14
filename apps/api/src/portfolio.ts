@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
 import { NOTIFICATION_KINDS, QUEUES, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
@@ -95,6 +95,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       range: rangeVsPrice(p.lowerBinId, p.upperBinId, p.activeBinId, p.binStep),
       bins: { lower: p.lowerBinId, upper: p.upperBinId, active: p.activeBinId, binStep: p.binStep },
       exits: { takeProfitPct: p.takeProfitBps === null ? null : p.takeProfitBps / 100, stopLossPct: p.stopLossBps === null ? null : p.stopLossBps / 100, trailingPct: p.trailingStopBps === null ? null : p.trailingStopBps / 100, slBouncePct: p.slBounceBps === null ? null : p.slBounceBps / 100, hardStopPct: p.hardStopBps === null ? null : p.hardStopBps / 100, oorAboveMinutes: p.oorAboveMinutes, slArmedLowPct: armedLowPct(p.exitState), oorAboveSince: oorSince(p.exitState) },
+      autoReopen: autoReopenView(p.autoReopen),
       flips: (p.simState as { flips?: number } | null)?.flips ?? null,
       openedAt: p.openedAt ?? p.createdAt,
       closedAt: p.closedAt,
@@ -302,6 +303,8 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     slBouncePct: z.number().min(0).max(100).nullable().optional(),
     hardStopPct: z.number().min(0).max(100).nullable().optional(),
     oorAboveMinutes: z.number().int().min(0).max(10_080).nullable().optional(),
+    /** Remaining AUTO reopens; 0 turns it off. Only changes a position that was opened with AUTO. */
+    autoReopenLeft: z.number().int().min(0).max(50).optional(),
   });
   app.put("/v1/portfolio/positions/:id/exits", async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
@@ -322,6 +325,13 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       .where(and(eq(schema.positions.id, id), eq(schema.positions.userId, req.userId!)))
       .returning({ id: schema.positions.id });
     if (!res.length) return reply.code(404).send({ error: "pozisyon bulunamadı" });
+    if (e.autoReopenLeft !== undefined) {
+      // jsonb_set keeps the stored open request; a position never opened with AUTO stays without it.
+      await db
+        .update(schema.positions)
+        .set({ autoReopen: sql`case when ${schema.positions.autoReopen} is null then null else jsonb_set(${schema.positions.autoReopen}, '{left}', to_jsonb(${e.autoReopenLeft}::int)) end` })
+        .where(and(eq(schema.positions.id, id), eq(schema.positions.userId, req.userId!)));
+    }
     return { ok: true };
   });
 
@@ -446,4 +456,10 @@ function armedLowPct(v: unknown): number | null {
 function oorSince(v: unknown): string | null {
   const t = (v as { oorAboveSince?: unknown } | null)?.oorAboveSince;
   return typeof t === "number" ? new Date(t).toISOString() : null;
+}
+
+/** AUTO reopen as the panel shows it: null = this position was not opened with AUTO. */
+function autoReopenView(v: unknown): { left: number; sizing: string } | null {
+  const a = v as { left?: unknown; sizing?: unknown } | null;
+  return a && typeof a.left === "number" ? { left: a.left, sizing: a.sizing === "dynamic" ? "dynamic" : "fixed" } : null;
 }

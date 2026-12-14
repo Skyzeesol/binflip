@@ -4,3 +4,4 @@ export * from "./live.js";
 export * from "./compound.js";
 export * from "./range.js";
 export * from "./hybrid.js";
+export * from "./reopen.js";
