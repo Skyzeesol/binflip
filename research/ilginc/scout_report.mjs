@@ -33,22 +33,51 @@ export function feeEstimateSol(obs, solUsd, lotSol = LOT_SOL) {
   return fee;
 }
 
-export function summarizeExits(exits, obsById, solUsd) {
+/** The leader opened in this pool between 60 min before and 10 min after our virtual open. */
+export function leaderInPool(leaderOpensByPool, pool, openSec) {
+  const ts = leaderOpensByPool?.get(pool);
+  return !!ts && ts.some((t) => t >= openSec - 3600 && t <= openSec + 600);
+}
+
+/** Totals over a set of exit rows (estimate on all; bin-level fee only on fully metered rows). */
+export function totals(rows) {
+  const sum = (rs, k) => rs.reduce((a, r) => a + (r[k] ?? 0), 0);
+  const met = rows.filter((r) => r.metered);
+  const r5 = (x) => +x.toFixed(5);
+  const pct = (a, b) => (b ? +((100 * a) / b).toFixed(2) : null);
+  return {
+    closed: rows.length, invSol: r5(sum(rows, "invSol")), costSol: r5(sum(rows, "costSol")), feeEstSol: r5(sum(rows, "feeEstSol")), netEstSol: r5(sum(rows, "netEstSol")),
+    netEstPctOfLotPerPosition: rows.length ? +((100 * sum(rows, "netEstSol")) / (rows.length * LOT_SOL)).toFixed(2) : null,
+    lotSol: +sum(rows, "lotSol").toFixed(4), netEstPctPerSolCommitted: pct(sum(rows, "netEstSol"), sum(rows, "lotSol")),
+    winners: rows.filter((r) => r.netEstSol > 0).length, medianHeldMin: rows.length ? rows.map((r) => r.heldMin).sort((a, b) => a - b)[Math.floor(rows.length / 2)] : null,
+    // bin-level fee meter (MM_SCOUT_FEE=1): the twin's real fee, on positions metered from their open
+    metered: met.length, meteredLotSol: +sum(met, "lotSol").toFixed(4),
+    meteredFeeEstSol: r5(sum(met, "feeEstSol")), binFeeSol: r5(sum(met, "binFeeSol")),
+    binNetSol: r5(sum(met, "binNetSol")), binNetPctPerSolCommitted: pct(sum(met, "binNetSol"), sum(met, "lotSol")),
+    twinNetSol: r5(sum(met, "twinNetSol")), twinNetPctPerSolCommitted: pct(sum(met, "twinNetSol"), sum(met, "lotSol")),
+    binWinners: met.filter((r) => r.binNetSol > 0).length,
+    byReason: rows.reduce((m, r) => ((m[r.reason] = (m[r.reason] ?? 0) + 1), m), {}),
+  };
+}
+
+export function summarizeExits(exits, obsById, solUsd, leaderOpensByPool = null) {
   const rows = exits.map((e) => {
     const lot = (e.lotLamports ?? LOT_SOL * 1e9) / 1e9; // v1x opens 1–3 lots
     const inv = e.valueLamports / 1e9 - lot;
     const cost = e.costsLamports / 1e9;
     const fee = feeEstimateSol(obsById.get(e.id) ?? [], solUsd, lot);
-    return { id: e.id, pool: e.pool, reason: e.reason, heldMin: e.heldMin, moves: e.moves, inRangePct: e.inRangePct, downtimeSec: e.downtimeSec ?? 0, lotSol: lot, invSol: inv, costSol: cost, feeEstSol: fee, netEstSol: inv - cost + fee };
+    const openSec = Math.round(e.t - e.heldMin * 60);
+    const metered = (e.binFeeReads ?? 0) > 0 && e.binFeePartial === false;
+    const bin = metered ? {
+      binFeeSol: e.binFeeLamports / 1e9,
+      binNetSol: inv - cost + e.binFeeLamports / 1e9, // the book's inventory + the real fee
+      twinNetSol: e.binValueLamports / 1e9 - lot - cost, // the twin alone: amounts in the real bins + fees
+    } : {};
+    return { id: e.id, pool: e.pool, reason: e.reason, openUtc: Number.isFinite(openSec) ? new Date(openSec * 1000).toISOString() : null, heldMin: e.heldMin, moves: e.moves, inRangePct: e.inRangePct, downtimeSec: e.downtimeSec ?? 0, lotSol: lot, invSol: inv, costSol: cost, feeEstSol: fee, netEstSol: inv - cost + fee, metered, ...bin, leaderInPool: leaderOpensByPool ? leaderInPool(leaderOpensByPool, e.pool, openSec) : null };
   });
-  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
-  return {
-    closed: rows.length, invSol: +sum("invSol").toFixed(5), costSol: +sum("costSol").toFixed(5), feeEstSol: +sum("feeEstSol").toFixed(5), netEstSol: +sum("netEstSol").toFixed(5),
-    netEstPctOfLotPerPosition: rows.length ? +((100 * sum("netEstSol")) / (rows.length * LOT_SOL)).toFixed(2) : null,
-    lotSol: +sum("lotSol").toFixed(4), netEstPctPerSolCommitted: rows.length ? +((100 * sum("netEstSol")) / sum("lotSol")).toFixed(2) : null,
-    winners: rows.filter((r) => r.netEstSol > 0).length, medianHeldMin: rows.length ? rows.map((r) => r.heldMin).sort((a, b) => a - b)[Math.floor(rows.length / 2)] : null,
-    byReason: rows.reduce((m, r) => ((m[r.reason] = (m[r.reason] ?? 0) + 1), m), {}), rows,
-  };
+  const out = { ...totals(rows), rows };
+  if (leaderOpensByPool) out.byLeader = { inLeaderPool: totals(rows.filter((r) => r.leaderInPool)), scoutOnly: totals(rows.filter((r) => !r.leaderInPool)) };
+  return out;
 }
 
 async function main() {
@@ -59,23 +88,29 @@ async function main() {
   const { decodeMeteoraTx } = await import("../../packages/core/dist/meteora/decode.js");
   const { leaderEvents } = await import("../../apps/mm/dist/leaderEvents.js");
   const { rankUniverse, SCOUT_RULES_V0, SCOUT_RULES_V1 } = await import("../../apps/mm/dist/scout.js");
-  const LEADER = process.env.LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU";
+  // LEADERS=a,b,c: every wallet of the family in the window (rotation); LEADER kept for old calls
+  const LEADERS = (process.env.LEADERS ?? process.env.LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU").split(",").map((s) => s.trim()).filter(Boolean);
+  const recDirs = recDir.split(",").filter(Boolean);
   fs.mkdirSync(outDir, { recursive: true });
 
   // 1) leader opens + per-hour tx coverage
   const opens = [], seen = new Set(), perHour = new Map();
-  for (const f of fs.readdirSync(recDir).filter((f) => f.startsWith("tx.") && f.endsWith(".jsonl.gz")).sort()) {
-    for await (const line of gzLines(path.join(recDir, f))) {
+  const txFiles = recDirs.flatMap((d) => fs.readdirSync(d).filter((f) => f.startsWith("tx.") && f.endsWith(".jsonl.gz")).sort().map((f) => path.join(d, f)));
+  const seenSig = new Set();
+  for (const file of txFiles) {
+    for await (const line of gzLines(file)) {
       let tx; try { tx = JSON.parse(line); } catch { continue; }
       if (!tx.blockTime || tx.blockTime < from) continue;
+      const sig0 = tx.signature ?? tx.transaction?.signatures?.[0];
+      if (sig0) { if (seenSig.has(sig0)) continue; seenSig.add(sig0); } // a tx recorded by two dirs
       const h = new Date(tx.blockTime * 1000).toISOString().slice(0, 13);
       perHour.set(h, (perHour.get(h) ?? 0) + 1);
       if (tx.meta?.err) continue;
       let dec = []; try { dec = decodeMeteoraTx(tx); } catch { continue; }
-      for (const ev of leaderEvents(dec, LEADER)) {
+      for (const L of LEADERS) for (const ev of leaderEvents(dec, L)) {
         if (ev.kind !== "open" || seen.has(ev.position)) continue;
         seen.add(ev.position);
-        opens.push({ sig: tx.signature ?? tx.transaction?.signatures?.[0], t: tx.blockTime * 1000, pool: ev.pool, side: ev.side, lotSol: Number(ev.amountY) / 1e9 });
+        opens.push({ sig: sig0, t: tx.blockTime * 1000, leader: L, pool: ev.pool, side: ev.side, lotSol: Number(ev.amountY) / 1e9 });
       }
     }
   }
@@ -121,7 +156,7 @@ async function main() {
   const opensOut = [];
   for (const o of opens) {
     const tb = findTable(Math.floor(o.t / 1000));
-    const row = { sig: o.sig, timeUtc: new Date(o.t).toISOString(), pool: o.pool, side: o.side, lotSol: o.lotSol };
+    const row = { sig: o.sig, timeUtc: new Date(o.t).toISOString(), leader: o.leader, pool: o.pool, side: o.side, lotSol: o.lotSol };
     if (!tb) { opensOut.push({ ...row, status: "no_table_within_5min" }); continue; }
     const j = JSON.parse(tb.line); const ci = (k) => j.cols.indexOf(k);
     const r0 = j.rows.find((r) => r[ci("pool")] === o.pool);
@@ -161,6 +196,8 @@ async function main() {
     }
     return out;
   };
+  const leaderOpensByPool = new Map();
+  for (const o of opens) { if (!leaderOpensByPool.has(o.pool)) leaderOpensByPool.set(o.pool, []); leaderOpensByPool.get(o.pool).push(Math.floor(o.t / 1000)); }
   const variants = {};
   for (const kind of ["scout", "scout-v1", "scout-v2", "scout-v1x"]) {
     const recs = readKind(kind);
@@ -170,14 +207,15 @@ async function main() {
     for (const v of obsById.values()) v.sort((a, b) => a.t - b.t);
     const opened = new Set(recs.filter((r) => r.kind === "open").map((r) => r.p.id));
     const exits = recs.filter((r) => r.kind === "exit" && opened.has(r.id)); // opened AND closed in the window
-    variants[kind] = { decisions: recs.filter((r) => r.kind === "decision").length, opened: opened.size, ...summarizeExits(exits, obsById, solUsd) };
+    variants[kind] = { decisions: recs.filter((r) => r.kind === "decision").length, opened: opened.size, ...summarizeExits(exits, obsById, solUsd, leaderOpensByPool) };
   }
 
   // what the RUNNING variants actually did (their own held pools, cooldowns and 3 slots): a virtual
   // position in the leader's pool opened within 10 min after his open (or already held at that moment)
   const actual = {};
-  for (const kind of ["scout", "scout-v1"]) {
+  for (const kind of ["scout", "scout-v1", "scout-v2", "scout-v1x"]) {
     const recs = readKind(kind);
+    if (!recs.length && kind !== "scout" && kind !== "scout-v1") continue;
     const opensV = recs.filter((r) => r.kind === "open").map((r) => ({ pool: r.p.pool, t: r.t }));
     const exitsV = recs.filter((r) => r.kind === "exit");
     const heldAt = (pool, t) => opensV.some((o) => o.pool === pool && o.t <= t && !exitsV.some((e) => e.pool === pool && e.t >= o.t && e.t <= t));
@@ -190,7 +228,7 @@ async function main() {
     actual[kind] = { leaderOpens: opens.length, heldAlready, openedWithin10min: openedAfter, caught: heldAlready + openedAfter };
   }
   selection.actual = actual;
-  const report = { generatedAt: new Date().toISOString(), from: fromIso, solUsd, lotSol: LOT_SOL, coverage: { hours: hours.length, gapHours: gapHours.length, gapHourList: gapHours, gapKinds, recorderLog: recLog ?? null }, selection, variants: Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, { ...v, rows: undefined }])) };
+  const report = { generatedAt: new Date().toISOString(), from: fromIso, leaders: LEADERS, recorderDirs: recDirs, solUsd, lotSol: LOT_SOL, coverage: { hours: hours.length, gapHours: gapHours.length, gapHourList: gapHours, gapKinds, recorderLog: recLog ?? null }, selection, variants: Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, { ...v, rows: undefined }])) };
   fs.writeFileSync(path.join(outDir, "scout_report.json"), JSON.stringify(report, null, 1));
   fs.writeFileSync(path.join(outDir, "leader_opens.json"), JSON.stringify(opensOut, null, 1));
   fs.writeFileSync(path.join(outDir, "virtual_positions.json"), JSON.stringify(Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, v.rows])), null, 1));
@@ -213,6 +251,16 @@ async function main() {
     "| | Karar | Açılan | Kapanan | Yatırılan (SOL) | Envanter sonucu (SOL) | Maliyet (SOL) | Tahmini fee (SOL) | Tahmini net (SOL) | Pozisyon başına net (0,1 SOL lotun %'si) | Yatırılan SOL başına net (%) | Kârlı | Medyan tutma (dk) |",
     "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ...Object.entries(V).map(([k, v]) => `| ${k === "scout" ? "v0" : k.replace("scout-", "")} | ${v.decisions} | ${v.opened} | ${v.closed} | ${v.lotSol} | ${v.invSol} | ${v.costSol} | ${v.feeEstSol} | ${v.netEstSol} | ${v.netEstPctOfLotPerPosition} | ${v.netEstPctPerSolCommitted} | ${v.winners} | ${v.medianHeldMin} |`),
+    "", "## Gerçek fee ile (bin bazlı fee ölçer, açılıştan itibaren ölçülen pozisyonlar)", "",
+    "Fee ölçer her sanal pozisyonun gerçek bin'lerdeki ikizini 5 sn'de bir okur. \"Net (kitap + gerçek fee)\" = kitabın envanter sonucu − maliyet + ölçülen fee. \"İkiz net\" = ikizin gerçek bin'lerdeki değeri − lot − maliyet (envanteri de zincirdeki bin'lerden ölçer). Yeniden başlatmadan sonra başlayan ölçümler (partial) dahil değil.", "",
+    "| | Ölçülen | Yatırılan (SOL) | Tahmini fee (aynı pozisyonlar) | Gerçek fee (SOL) | Net, kitap + gerçek fee (SOL) | SOL başına (%) | İkiz net (SOL) | SOL başına (%) | Kârlı |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+    ...Object.entries(V).map(([k, v]) => `| ${k === "scout" ? "v0" : k.replace("scout-", "")} | ${v.metered}/${v.closed} | ${v.meteredLotSol} | ${v.meteredFeeEstSol} | ${v.binFeeSol} | ${v.binNetSol} | ${v.binNetPctPerSolCommitted} | ${v.twinNetSol} | ${v.twinNetPctPerSolCommitted} | ${v.binWinners} |`),
+    "", "## Liderle aynı havuz mu? (Scout'un sanal pozisyonları)", "",
+    "\"Liderin havuzunda\" = liderlerden biri aynı havuzda bizim sanal açılışımızdan en çok 60 dk önce ya da 10 dk sonra pozisyon açmış. Diğerleri Scout'un kendi seçimi.", "",
+    "| | Grup | Kapanan | Tahmini net (SOL) | SOL başına (%) | Ölçülen | Gerçek fee (SOL) | Net, kitap + gerçek fee (SOL) | SOL başına (%) | İkiz net SOL başına (%) |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+    ...Object.entries(V).flatMap(([k, v]) => [["inLeaderPool", "liderin havuzunda"], ["scoutOnly", "sadece Scout"]].map(([g, label]) => { const x = v.byLeader[g]; return `| ${k === "scout" ? "v0" : k.replace("scout-", "")} | ${label} | ${x.closed} | ${x.netEstSol} | ${x.netEstPctPerSolCommitted} | ${x.metered} | ${x.binFeeSol} | ${x.binNetSol} | ${x.binNetPctPerSolCommitted} | ${x.twinNetPctPerSolCommitted} |`; })),
     ...(V["scout-v1x"] ? ["", "v1x, v1 ile aynı havuzları aynı anda seçer; tek fark skoru 0,98 ve üstü olana 3 lot, 0,95 ve üstü olana 2 lot açmasıdır. İki satır arasındaki fark lot büyütmenin etkisidir."] : []),
     "", "Fee tahmini kaba bir üst sınır değil, kaba bir ortalamadır: havuzun son 30 dk fee'si × bizim TVL payımız, sadece aktif bin aralığımızdayken. Tek bin'lik pozisyon aktif bin'deyken gerçekte TVL payından fazlasını alabilir; pilotun gerçek fee'leriyle kalibre edilmedi.",
   ];
