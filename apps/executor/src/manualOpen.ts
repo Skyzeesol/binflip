@@ -8,6 +8,7 @@ import {
   DlmmTxBuilder,
   DammTxBuilder,
   binsForRange,
+  exitBps,
   createConnection,
   type BuiltTxs,
   type Config,
@@ -69,8 +70,8 @@ export function startManualOpen(p: {
       const [u] = await db.select({ prefs: schema.users.prefs }).from(schema.users).where(eq(schema.users.id, j.userId));
       const auto = (u?.prefs as { autoTpSl?: { enabled: boolean; takeProfitPct: number; stopLossPct: number } } | undefined)?.autoTpSl;
       if (auto?.enabled) {
-        j.takeProfitBps = Math.round(auto.takeProfitPct * 100);
-        j.stopLossBps = Math.round(auto.stopLossPct * 100);
+        j.takeProfitBps = exitBps(Math.round(auto.takeProfitPct * 100));
+        j.stopLossBps = exitBps(Math.round(auto.stopLossPct * 100));
       }
     }
     const label = j.origin === "telegram" ? "Telegram" : "Panel";
@@ -124,9 +125,9 @@ export function startManualOpen(p: {
         j.flipThresholdBps || j.reshapeBins
           ? { ...(j.flipThresholdBps ? { flipThresholdBps: j.flipThresholdBps } : {}), ...(j.reshapeBins ? { reshapeBins: j.reshapeBins } : {}) }
           : null,
-      takeProfitBps: j.takeProfitBps ?? null,
-      stopLossBps: j.stopLossBps ?? null,
-      trailingStopBps: j.trailingStopBps ?? null,
+      takeProfitBps: exitBps(j.takeProfitBps),
+      stopLossBps: exitBps(j.stopLossBps),
+      trailingStopBps: exitBps(j.trailingStopBps),
       exitRulesSaved: true,
     } as const;
     const where = j.protocol === "dlmm" ? `bin ${lower}..${upper} (${j.lowerPct}%..${j.upperPct}%), ${j.strategy}` : "DAMM V2";

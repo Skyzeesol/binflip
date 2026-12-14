@@ -283,7 +283,7 @@ export function toOpenJob(
   origin: "panel" | "telegram",
   chatId?: string,
 ): OpenJob {
-  const bps = (v: number | null | undefined) => (v === null || v === undefined ? null : Math.round(v * 100));
+  const bps = (v: number | null | undefined) => (v === null || v === undefined || v <= 0 ? null : Math.round(v * 100));
   return {
     userId,
     requestId: randomUUID(),

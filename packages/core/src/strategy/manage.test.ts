@@ -169,6 +169,21 @@ describe("exits", () => {
     const s = { ...withPnl(500), claimedFeesY: 0.06 * SOL };
     expect(decide(s, "mirror", rules)).toMatchObject({ do: "close", reason: "take_profit" });
   });
+
+  it("TP / SL / trailing of 0 mean OFF (a TP 0 used to close every fresh position at break-even)", () => {
+    const zero: ExitRules = { takeProfitBps: 0, stopLossBps: 0, trailingStopBps: 0 };
+    expect(decide(withPnl(0), "mirror", zero).do).toBe("hold");
+    expect(decide(withPnl(5000), "mirror", zero).do).toBe("hold");
+    expect(decide(withPnl(-9000), "mirror", zero).do).toBe("hold");
+    expect(decide(withPnl(0), "mirror", { ...rules, takeProfitBps: 0 }).do).toBe("hold");
+  });
+
+  it("an empty read is not a −100% loss: no stop loss, no flip", () => {
+    const empty = { ...withPnl(0), bins: [] };
+    expect(decide(empty, "mirror", rules).do).toBe("hold");
+    expect(decide({ ...withPnl(0), bins: [{ id: -1, x: 0, y: 0 }] }, "staged_flip", rules).do).toBe("hold");
+    expect(decide({ ...withPnl(-1000), depositedY: 0 }, "mirror", rules).do).toBe("hold");
+  });
 });
 
 import { hybridBins } from "./hybrid.js";

@@ -75,6 +75,8 @@ type Patch = Partial<typeof schema.copySettings.$inferInsert>;
 
 const LAMPORTS = 1_000_000_000;
 const toBps = (v: number | null | undefined) => (v === null || v === undefined ? null : Math.round(v * 100));
+/** TP / SL / trailing: 0 means off, never "close at 0%". */
+const exitToBps = (v: number | null | undefined) => (v === null || v === undefined || v <= 0 ? null : Math.round(v * 100));
 const fromBps = (v: number | null) => (v === null ? null : v / 100);
 const toLamports = (v: number | null | undefined) => (v === null || v === undefined ? null : BigInt(Math.round(v * LAMPORTS)));
 const fromLamports = (v: bigint | null) => (v === null ? null : Number(v) / LAMPORTS);
@@ -94,9 +96,9 @@ export function toRow(d: CopySettingsDto, currentParams: Record<string, unknown>
   if (e) {
     if (e.withLeader !== undefined) p.exitWithLeader = e.withLeader;
     if (e.followExitsWhilePaused !== undefined) p.followExitsWhilePaused = e.followExitsWhilePaused;
-    if (has(e, "takeProfitPct")) p.takeProfitBps = toBps(e.takeProfitPct);
-    if (has(e, "stopLossPct")) p.stopLossBps = toBps(e.stopLossPct);
-    if (has(e, "trailingStopPct")) p.trailingStopBps = toBps(e.trailingStopPct);
+    if (has(e, "takeProfitPct")) p.takeProfitBps = exitToBps(e.takeProfitPct);
+    if (has(e, "stopLossPct")) p.stopLossBps = exitToBps(e.stopLossPct);
+    if (has(e, "trailingStopPct")) p.trailingStopBps = exitToBps(e.trailingStopPct);
     if (e.currency) p.exitCurrency = e.currency;
   }
   const c = d.copy;

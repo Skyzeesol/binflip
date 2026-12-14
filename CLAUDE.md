@@ -609,3 +609,17 @@ Kullanıcı Historical Positions'ı LP Agent'la karşılaştırdı: BRK.Bx 9LLM3
 - **Panel:** defter varsa Invested = Σ in, Total fee = Σ claim (+ açıkken bekleyen), PnL = değer (kapalıysa 0) + Σ out + Σ claim − Σ in. Hiç likidite girmemiş kapalı pozisyonlar listelenmez. **DPR = PnL % / gün** (LP Agent tanımı; önceden fee %).
 - Doğrulama (bot cüzdanı, mainnet): EQcb8N 1,8885 / fee 0,0882 / +0,1214 (LP Agent 1,8775 / 0,0881 / +0,1203), 7dAojv 0,5000 / 0,0113 / +0,0115 (LP Agent 0,5000 / 0,0112 / +0,0111), 9LLM3T in = 0. Küçük farklar token fiyatlamasından (biz işlem anındaki bin fiyatı).
 - Sınır: kapat-yeniden aç ile adres değiştiren eski pozisyonlarda sadece yeni hesap görülür (yeni taşımalar `sigs`'te tutulur). DAMM V2 için defter yok (önceki yöntem).
+
+## 38. Çıkış (TP/SL) güvenlik düzeltmeleri (14 Aralık 2026)
+
+Kullanıcı: "TP 0 yaptığım için açılan pozlar anında kapanıyormuş; düzelttim ama bir poz direkt %100 zarar gösterdi ve kapattı."
+- **TP 0 = kapanış %0'da:** `decide()` `pnl >= 0` ile her yeni pozisyonu başabaşta kapatıyordu. Artık TP/SL/trailing için 0, negatif ya da boş = **kapalı** (`exitBps`/`normalizeExits`, `decide` içinde de). Girişler (Copy LP diyaloğu, kendi pozisyonlarım, havuz paneli, pozisyon TP/SL, Auto TP/SL, CLI) 0'ı NULL yazar. Migration 0018: açık kopyalarda kayıtlı 0, liderin güncel (0'dan büyük) ayarını alır; kalan tüm 0'lar NULL.
+- **−%100 ve kapanış:** zincir okuması boş gelince (açılıştan hemen sonra RPC gecikmesi, flip ortasında token cüzdandayken) değer 0 sayılıp SL tetikleniyordu ve panele 0 yazılıyordu. Artık:
+  - `decide()`: bin'lerde likidite yoksa ya da yatırılan 0 ise hiçbir şey yapmaz (çıkış da flip de yok).
+  - Manager: pozisyonun işlemi sürüyorsa (`positionActivity`: 30 dk içindeki planned/submitted txs) atlar; boş okumayı panele yazmaz; açılış/son işlemden sonra 90 sn (`MANAGER_SETTLE_MS`) çıkış/flip/compound yok; bir çıkış **iki ardışık okumada** görülmeden kuyruğa girmez.
+  - Executor: kapanıştan önce son yeniden kontrol aynı kurallarla; bitmemiş flip varsa (30 dk içinde) kapatmaz; kapanışta son değeri yazar.
+  - DAMM V2 için aynı korumalar (0 okuma, işlem sürüyor, bekleme, iki okuma; iş kimliği dakikalık, eskiden 24 saat tekrar denenemiyordu).
+- **Bilinmeyen PnL tabanı:** çekimi ölçülmemiş eski pozisyonlarda (`withdrawn_sol` NULL) TP/SL çalışmaz; zincir defteri son işlemden sonra eşitlenmişse onunla ölçülür (`pnlBasis`). Eskiden NULL 0 sayılıyordu: liderin %50 çekimi −%50 görünüp SL tetikleyebilirdi.
+- **"closed_externally":** cüzdan listesinde görünmeyen pozisyon artık sadece kendi hesabı zincirde gerçekten yoksa ve 5 dakikadan eskiyse kapalı sayılır.
+- **Boş kopya kapatma:** fonlanmış (`deposited_sol > 0` / `funded_at`) pozisyon asla "boş" diye kapatılmaz.
+- Testler: TP/SL 0 kapalı, boş okuma −%100 değil, PnL tabanı (ölçülmüş / bilinmiyor / defter tazeliği). Migration yerelde örnek satırlarla doğrulandı.

@@ -301,7 +301,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
   app.put("/v1/portfolio/positions/:id/exits", async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const e = Exits.parse(req.body);
-    const toBps = (v: number | null) => (v === null ? null : Math.round(v * 100));
+    const toBps = (v: number | null) => (v === null || v <= 0 ? null : Math.round(v * 100));
     const res = await db
       .update(schema.positions)
       .set({ takeProfitBps: toBps(e.takeProfitPct), stopLossBps: toBps(e.stopLossPct), trailingStopBps: toBps(e.trailingPct), exitRulesSaved: true })

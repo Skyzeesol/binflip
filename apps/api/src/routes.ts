@@ -483,7 +483,8 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
         compoundMinutes: z.number().int().min(5).nullable(),
       })
       .parse(req.body);
-    const bps = (v: number | null) => (v === null ? null : Math.round(v * 100));
+    // TP / SL / trailing: 0 = off.
+    const bps = (v: number | null) => (v === null || v <= 0 ? null : Math.round(v * 100));
     const v = {
       userId: req.userId!,
       enabled: d.enabled,

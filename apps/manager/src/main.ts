@@ -26,6 +26,7 @@ import {
   type FlipParams,
   type ManagementMode,
   readLivePosition,
+  NO_EXITS,
   shouldCompound,
   DammTxBuilder,
   evaluateFundProtection,
@@ -37,9 +38,13 @@ import {
   totalX,
   totalY,
 } from "@binflip/core";
-import { createDb, schema, type Db } from "@binflip/db";
+import { createDb, positionActivity, schema, type Db } from "@binflip/db";
 
 const TICK_MS = Number(process.env.MANAGER_TICK_MS ?? 30_000);
+/** After an open or any transaction on a position, reads are not trusted for exits/flips for this long. */
+const SETTLE_MS = Number(process.env.MANAGER_SETTLE_MS ?? 90_000);
+/** Exit reason seen on the last read, per position (exits need two consecutive reads). */
+const exitSeen = new Map<string, string>();
 
 /** What we persist in positions.sim_state for dry-run positions. */
 interface SimState {
@@ -180,7 +185,10 @@ async function manageAll(
     const compoundMinutes = own ? (pos.feeMode === "hold" ? null : pos.compoundMinutes) : (cs?.compoundIntervalMinutes ?? null);
 
     if (!dryRun) {
-      await manageLive(db, builder, pos, mode, exits, flip, management, log, compoundMinutes, compoundMin, tripped.has(pos.userId));
+      // One unreadable position must not stop the others.
+      await manageLive(db, builder, pos, mode, exits, flip, management, log, compoundMinutes, compoundMin, tripped.has(pos.userId)).catch((err) =>
+        log.warn({ position: pos.id, err: (err as Error).message }, "live position read failed"),
+      );
       continue;
     }
 
@@ -310,8 +318,32 @@ async function manageLive(
   fundProtectionTripped = false,
 ) {
   if (!pos.ourPosition) return;
-  const { state, activeId, binStep, feeX, feeY } = await readLivePosition(builder, pos);
-  const d = decide(state, mode, exits, flip);
+  // A transaction of this position is in flight (open, copy add/remove, flip…): what the chain shows now is a
+  // half-done state (mid-flip the token sits in the wallet). Don't record it, don't decide on it.
+  const activity = await positionActivity(db, pos.id);
+  if (activity.busy) return;
+  const { state, activeId, binStep, feeX, feeY, pnlKnown } = await readLivePosition(builder, pos, activity.lastActionAt);
+  // Nothing readable in the bins (RPC lag right after open, or really emptied): keep the last good value.
+  // Writing 0 here is what showed a fresh position as −100% in the panel.
+  if (!(valueInY(state.bins, state.activeId, state.binStep) > 0)) {
+    log.warn({ position: pos.id }, "position read shows no liquidity; value not updated, no decision");
+    return;
+  }
+  // Right after an open / any action the RPC may still show the old state: no exits or flips for SETTLE_MS.
+  const since = Math.max(activity.lastActionAt?.getTime() ?? 0, pos.fundedAt?.getTime() ?? 0, pos.openedAt?.getTime() ?? 0);
+  const settling = Date.now() - since < SETTLE_MS;
+  // PnL basis unknown (an old withdrawal was never measured): flips/compound go on, TP/SL wait for the chain ledger.
+  const raw = decide(state, mode, pnlKnown ? exits : NO_EXITS, flip);
+  let d: Decision = settling ? { do: "hold", pnlBps: raw.pnlBps, valueY: raw.valueY } : raw;
+  // An exit must be seen on two consecutive reads before it is sent: one bad read never closes a position.
+  if (d.do === "close") {
+    const prev = exitSeen.get(pos.id);
+    exitSeen.set(pos.id, d.reason);
+    if (prev !== d.reason) {
+      log.info({ position: pos.id, reason: d.reason, pnlBps: d.pnlBps }, "exit condition seen, confirming on the next read");
+      d = { do: "hold", pnlBps: d.pnlBps, valueY: d.valueY };
+    }
+  } else exitSeen.delete(pos.id);
   const peak = Math.max(state.peakY, d.valueY);
   const unclaimed = Number(feeY) + Number(feeX) * Math.pow(1 + binStep / 10_000, activeId);
   const info = await builder.poolInfo(pos.pool);
@@ -330,6 +362,8 @@ async function manageLive(
   // Loss limit hit: exits only (no flips, no compounds), like LP Agent.
   if (fundProtectionTripped && d.do !== "close") return;
   if (d.do === "hold") {
+    // Settling, or an exit waiting for its second read: no compound either.
+    if (settling || raw.do === "close") return;
     const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: compoundMinutes, minLamports: compoundMin });
     if (c.do === "compound") {
       const slot = Math.floor(Date.now() / (compoundMinutes! * 60_000));
@@ -388,11 +422,15 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
     const live = new Set(onChain.map((p) => p.position));
 
     // Closed from outside (e.g. the user closed it in Phantom).
+    // The wallet-wide list can come back incomplete (RPC limits, indexing lag after an open): a missing entry is
+    // only a hint. The position is closed only when its own account is verifiably gone, and never in its first 5 min.
     for (const k of known) {
-      if (k.state === "ACTIVE" && k.ourPosition && !live.has(k.ourPosition)) {
-        await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "closed_externally" }).where(eq(schema.positions.id, k.id));
-        log.info({ position: k.ourPosition }, "position closed outside the bot");
-      }
+      if (k.state !== "ACTIVE" || !k.ourPosition || live.has(k.ourPosition)) continue;
+      if (Date.now() - (k.openedAt?.getTime() ?? 0) < 5 * 60_000) continue;
+      const account = await builder.connection.getAccountInfo(new PublicKey(k.ourPosition), "confirmed").catch(() => undefined);
+      if (account !== null) continue; // still exists, or unreadable (undefined): leave it
+      await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "closed_externally" }).where(eq(schema.positions.id, k.id));
+      log.info({ position: k.ourPosition }, "position closed outside the bot");
     }
 
     const [m] = await db.select().from(schema.manualSettings).where(eq(schema.manualSettings.userId, w.userId));
@@ -505,16 +543,30 @@ async function manageDammLive(db: Db, management: Queue<ManagementJob>, log: Log
   for (const pos of rows) {
     if (!pos.ourPosition) continue;
     try {
+      const activity = await positionActivity(db, pos.id);
+      if (activity.busy) continue;
       const value = await dammBuilder.positionValue(pos.pool, pos.ourPosition);
+      // Nothing readable: keep the last value, decide nothing (a 0 read is not a −100% loss).
+      if (!(value > 0)) continue;
       const peak = Math.max(pos.peakValue ? Number(pos.peakValue) * 1e9 : value, value);
       await db.update(schema.positions).set({ currentValueSol: String(value / 1e9), peakValue: String(peak / 1e9), lastManagedAt: new Date() }).where(eq(schema.positions.id, pos.id));
       await snapshot(db, pos, value);
-      const exits = pos.exitRulesSaved ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps } : { takeProfitBps: null, stopLossBps: null, trailingStopBps: null };
+      const since = Math.max(activity.lastActionAt?.getTime() ?? 0, pos.fundedAt?.getTime() ?? 0, pos.openedAt?.getTime() ?? 0);
+      // Unmeasured withdrawal (legacy) → PnL basis unknown → no TP/SL.
+      if (Date.now() - since < SETTLE_MS || pos.withdrawnSol === null) continue;
+      const exits = pos.exitRulesSaved ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps } : NO_EXITS;
       const d = decide({ bins: [{ id: 0, x: 0, y: value }], activeId: 0, binStep: 1, depositedY: Number(pos.depositedSol), claimedFeesY: feesTakenOutLamports(pos), peakY: peak, entryActiveId: 0, lastFlipActiveId: null, lowerBinId: 0, upperBinId: 0 }, "mirror", exits);
-      if (d.do === "close") {
-        await management.add("manage", { positionId: pos.id, kind: "close", reason: d.reason, activeId: 0 }, { jobId: `mgmt_${pos.id}_close_damm`, attempts: 5, backoff: { type: "exponential", delay: 5_000 }, removeOnComplete: { age: 86_400 } });
-        log.info({ position: pos.id, reason: d.reason }, "damm exit queued");
+      if (d.do !== "close") {
+        exitSeen.delete(pos.id);
+        continue;
       }
+      // Two consecutive reads, like DLMM.
+      const prev = exitSeen.get(pos.id);
+      exitSeen.set(pos.id, d.reason);
+      if (prev !== d.reason) continue;
+      const slot = Math.floor(Date.now() / 60_000);
+      await management.add("manage", { positionId: pos.id, kind: "close", reason: d.reason, activeId: 0 }, { jobId: `mgmt_${pos.id}_close_damm_${slot}`, attempts: 5, backoff: { type: "exponential", delay: 5_000 }, removeOnComplete: { age: 86_400 } });
+      log.info({ position: pos.id, reason: d.reason, pnlBps: d.pnlBps }, "damm exit queued");
     } catch (err) {
       log.warn({ position: pos.id, err: (err as Error).message }, "damm position read failed");
     }

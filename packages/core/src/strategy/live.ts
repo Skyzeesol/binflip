@@ -12,8 +12,25 @@ export interface LivePositionRow {
   /** Fees claimed so far (SOL, numeric string) and the part of them put back into the position. */
   claimedFeeSol?: string | null;
   compoundedFeeSol?: string | null;
-  /** Value taken out by partial removes / moves (SOL). NULL = unknown (legacy), counted as 0 here. */
+  /** Value taken out by partial removes / moves (SOL). NULL = not measured (legacy): see `pnlBasis`. */
   withdrawnSol?: string | null;
+  /** Flows read from the position's own transactions (lamports), synced by the manager. */
+  ledger?: { in: number; out: number; fee: number; at: number } | null;
+}
+
+/**
+ * What PnL is measured against: `deposited` (lamports) and `takenOut` (lamports that left the position and are
+ * ours: claimed − compounded fees + withdrawn). null = unknown: then TP/SL must not act (an unmeasured 50%
+ * remove would look like a −50% loss and fire the stop loss).
+ *
+ * Legacy rows with an unmeasured withdrawal fall back to the chain ledger, but only a ledger synced after the
+ * last action on the position (`lastActionAt`), otherwise it may miss that action.
+ */
+export function pnlBasis(row: LivePositionRow, lastActionAt: Date | null): { deposited: number; takenOut: number } | null {
+  if (row.withdrawnSol !== null) return { deposited: Number(row.depositedSol), takenOut: feesTakenOutLamports(row) };
+  const L = row.ledger;
+  if (L && L.in > 0 && (!lastActionAt || L.at > lastActionAt.getTime())) return { deposited: L.in, takenOut: L.out + L.fee };
+  return null;
 }
 
 /**
@@ -43,11 +60,13 @@ export async function dlmmPositionValueLamports(builder: DlmmTxBuilder, pool: st
 export async function readLivePosition(
   builder: DlmmTxBuilder,
   row: LivePositionRow,
-): Promise<{ state: ManagedPosition; activeId: number; binStep: number; feeX: bigint; feeY: bigint }> {
+  lastActionAt: Date | null = null,
+): Promise<{ state: ManagedPosition; activeId: number; binStep: number; feeX: bigint; feeY: bigint; pnlKnown: boolean }> {
   if (!row.ourPosition) throw new Error("position has no on-chain address");
   const info = await builder.poolInfo(row.pool);
   const pb = await builder.positionBins(row.pool, row.ourPosition);
-  const deposited = Number(row.depositedSol);
+  const basis = pnlBasis(row, lastActionAt);
+  const deposited = basis ? basis.deposited : Number(row.depositedSol);
   const peak = row.peakValue ? Number(row.peakValue) * 1e9 : deposited;
   const unclaimedY = Number(pb.feeY) + Number(pb.feeX) * Math.pow(1 + info.binStep / 10_000, info.activeBinId);
   return {
@@ -55,12 +74,13 @@ export async function readLivePosition(
     binStep: info.binStep,
     feeX: pb.feeX,
     feeY: pb.feeY,
+    pnlKnown: basis !== null,
     state: {
       bins: pb.bins,
       activeId: info.activeBinId,
       binStep: info.binStep,
       depositedY: deposited,
-      claimedFeesY: unclaimedY + feesTakenOutLamports(row),
+      claimedFeesY: unclaimedY + (basis ? basis.takenOut : feesTakenOutLamports(row)),
       peakY: peak,
       entryActiveId: row.entryActiveBinId ?? info.activeBinId,
       lastFlipActiveId: row.lastFlipBinId,

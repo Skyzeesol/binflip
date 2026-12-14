@@ -10,7 +10,7 @@ import { DEFAULT_RESHAPE_BINS, reshapeBinsFrom, shouldReshape } from "./hybrid.j
 export type ManagementMode = "mirror" | "staged_flip" | "bottom_flip" | "precision_hybrid";
 
 export interface ExitRules {
-  /** Close when PnL ≥ this (bps). null = off. */
+  /** Close when PnL ≥ this (bps). null or ≤ 0 = off (a "TP 0" must never close every position at break-even). */
   takeProfitBps: number | null;
   /** Close when PnL ≤ −this (bps). null = off. */
   stopLossBps: number | null;
@@ -98,8 +98,23 @@ export function pnlBps(s: ManagedPosition): { pnlBps: number; valueY: number } {
  * Trailing stop only arms once the position has been in profit, so a fresh
  * position that dips is handled by the plain stop loss ("wait for a reaction").
  */
-export function decide(s: ManagedPosition, mode: ManagementMode, exits: ExitRules, flip: FlipParams = DEFAULT_FLIP): Decision {
+/** 0, negative or missing = off. Every TP/SL/trailing value passes through here before it is used. */
+export function exitBps(v: number | null | undefined): number | null {
+  return v === null || v === undefined || !Number.isFinite(v) || v <= 0 ? null : Math.round(v);
+}
+
+export const NO_EXITS: ExitRules = { takeProfitBps: null, stopLossBps: null, trailingStopBps: null };
+
+export function normalizeExits(e: ExitRules): ExitRules {
+  return { takeProfitBps: exitBps(e.takeProfitBps), stopLossBps: exitBps(e.stopLossBps), trailingStopBps: exitBps(e.trailingStopBps) };
+}
+
+export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitRules, flip: FlipParams = DEFAULT_FLIP): Decision {
   const { pnlBps: pnl, valueY } = pnlBps(s);
+  const exits = normalizeExits(rawExits);
+  // No liquidity read in the bins (just opened and not visible yet, mid-flip, RPC lag, or really empty):
+  // that is not a −100% loss, and there is nothing to flip. Never act on it.
+  if (!(valueInY(s.bins, s.activeId, s.binStep) > 0) || !(s.depositedY > 0)) return { do: "hold", pnlBps: pnl, valueY };
 
   if (exits.takeProfitBps !== null && pnl >= exits.takeProfitBps) return { do: "close", reason: "take_profit", pnlBps: pnl, valueY };
   if (exits.stopLossBps !== null && pnl <= -exits.stopLossBps) return { do: "close", reason: "stop_loss", pnlBps: pnl, valueY };

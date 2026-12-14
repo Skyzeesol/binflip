@@ -35,6 +35,8 @@ import * as schema from "./schema.js";
 const SOL = 1_000_000_000;
 const toLamports = (v: string | undefined) => (v === undefined ? null : BigInt(Math.round(Number(v) * SOL)));
 const toBps = (v: string | undefined) => (v === undefined ? null : Math.round(Number(v) * 100));
+/** TP / SL / trailing: 0 = off. */
+const exitBps = (v: string | undefined) => (v === undefined || !(Number(v) > 0) ? null : Math.round(Number(v) * 100));
 
 const [cmd, ...rest] = process.argv.slice(2);
 const { values: o } = parseArgs({
@@ -159,9 +161,9 @@ try {
         sizingPercentBps: toBps(o.pct ?? "100"),
         maxSolPerAdd: toLamports(o["max-per-tx"]),
         maxSolPerPosition: toLamports(o["max-per-position"]),
-        takeProfitBps: toBps(o.tp),
-        stopLossBps: toBps(o.sl),
-        trailingStopBps: toBps(o.trailing),
+        takeProfitBps: exitBps(o.tp),
+        stopLossBps: exitBps(o.sl),
+        trailingStopBps: exitBps(o.trailing),
         ...(o.mode ? { managementMode: parseMode(o.mode) } : {}),
         ...(o["flip-threshold"] ? { managementParams: { flipThresholdBps: toBps(o["flip-threshold"]) } } : {}),
         ...(o.compound ? { compoundIntervalMinutes: Number(o.compound) || null } : {}),
@@ -236,9 +238,9 @@ try {
         enabled: !o.off,
         ...(o.mode ? { managementMode: parseMode(o.mode) } : {}),
         ...(o["flip-threshold"] ? { managementParams: { flipThresholdBps: toBps(o["flip-threshold"]) } } : {}),
-        ...(o.tp !== undefined ? { takeProfitBps: toBps(o.tp) } : {}),
-        ...(o.sl !== undefined ? { stopLossBps: toBps(o.sl) } : {}),
-        ...(o.trailing !== undefined ? { trailingStopBps: toBps(o.trailing) } : {}),
+        ...(o.tp !== undefined ? { takeProfitBps: exitBps(o.tp) } : {}),
+        ...(o.sl !== undefined ? { stopLossBps: exitBps(o.sl) } : {}),
+        ...(o.trailing !== undefined ? { trailingStopBps: exitBps(o.trailing) } : {}),
         ...(o.compound !== undefined ? { compoundIntervalMinutes: Number(o.compound) || null } : {}),
       };
       await db.insert(schema.manualSettings).values(v).onConflictDoUpdate({ target: schema.manualSettings.userId, set: v });

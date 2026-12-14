@@ -8,6 +8,7 @@ import {
   flipParamsFrom,
   feesTakenOutLamports,
   readLivePosition,
+  NO_EXITS,
   shouldCompound,
   compoundRanges,
   hybridAdds,
@@ -21,7 +22,7 @@ import {
   type NotificationJob,
   type TxSender,
 } from "@binflip/core";
-import { schema, type Db } from "@binflip/db";
+import { positionActivity, schema, type Db } from "@binflip/db";
 import type { startSwapBack } from "./swapback.js";
 import { runFlip, type FlipProgress } from "./flipSteps.js";
 
@@ -103,8 +104,10 @@ export function startManagement(p: {
       : { takeProfitBps: cs?.takeProfitBps ?? null, stopLossBps: cs?.stopLossBps ?? null, trailingStopBps: cs?.trailingStopBps ?? null };
     const own = pos.origin === "panel" || pos.origin === "telegram";
     const flip = flipParamsFrom(own ? (pos.managementParams ?? cs?.managementParams) : cs?.managementParams);
-    const { state, activeId, binStep, feeX, feeY } = await readLivePosition(builder, pos);
-    const decideNow = () => decide(state, own ? pos.managementMode : (cs?.managementMode ?? pos.managementMode), exits, flip);
+    const activity = await positionActivity(db, pos.id);
+    const { state, activeId, binStep, feeX, feeY, pnlKnown } = await readLivePosition(builder, pos, activity.lastActionAt);
+    // Unknown PnL basis (an old withdrawal was never measured) → no TP/SL; decide() itself refuses empty reads.
+    const decideNow = () => decide(state, own ? pos.managementMode : (cs?.managementMode ?? pos.managementMode), pnlKnown ? exits : NO_EXITS, flip);
     const d = resumingFlip ? null : decideNow();
     if (j.kind === "compound") {
       // Exits and flips win over compounding; and fees must still be worth it.
@@ -137,11 +140,27 @@ export function startManagement(p: {
     const tokenMint = info.mintY === WSOL_MINT ? info.mintX : info.mintY;
 
     if (j.kind === "close") {
+      // Never close in the middle of an unfinished flip: its token is in the wallet, not in the position,
+      // so the position only LOOKS like it lost it. The flip finishes first; the exit is re-decided after.
+      const [openFlip] = await db
+        .select({ id: schema.txs.id })
+        .from(schema.txs)
+        // A flip record stuck for over 30 min (needs review) must not block exits forever.
+        .where(and(eq(schema.txs.positionId, pos.id), eq(schema.txs.kind, "flip"), sql`${schema.txs.status} in ('planned', 'submitted')`, sql`${schema.txs.updatedAt} > now() - interval '30 minutes'`))
+        .limit(1);
+      if (openFlip && openFlip.id !== t.id) {
+        await save({ status: "failed", reason: "flip_in_progress" });
+        return { skipped: "flip_in_progress" };
+      }
       const before = await builder.tokenBalance(tokenMint);
       await sendAll(await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true }));
       const received = (await builder.tokenBalance(tokenMint)) - before;
       await save({ status: "confirmed" });
-      await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: j.reason }).where(eq(schema.positions.id, pos.id));
+      // Final value = what the decision saw just before the close (the chain ledger refines it later).
+      await db
+        .update(schema.positions)
+        .set({ state: "CLOSED", closedAt: new Date(), closeReason: j.reason, ...(d && d.do === "close" ? { currentValueSol: String(d.valueY / 1e9) } : {}) })
+        .where(eq(schema.positions.id, pos.id));
       if (received > 0n) {
         await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool: pos.pool, amount: received.toString(), label });
       }
@@ -247,7 +266,7 @@ export function startManagement(p: {
 
   /** LP Agent: an empty copy whose funding never came is closed after ~1 minute; the rent comes back. */
   async function closeIfStillEmpty(pos: typeof schema.positions.$inferSelect, label: string) {
-    if (pos.state !== "OPENING" || pos.dryRun) return { skipped: "funded_or_gone" };
+    if (pos.state !== "OPENING" || pos.dryRun || pos.depositedSol > 0n || pos.fundedAt) return { skipped: "funded_or_gone" };
     if (!pos.ourPosition) {
       // DAMM V2 empty opens never touched the chain: just close the record.
       await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "unfunded_empty" }).where(eq(schema.positions.id, pos.id));
@@ -266,6 +285,7 @@ export function startManagement(p: {
   async function dammExit(pos: typeof schema.positions.$inferSelect, label: string, key: string, j: ManagementJob) {
     if (j.kind !== "close" || pos.state !== "ACTIVE" || !pos.ourPosition) return { skipped: "not_applicable" };
     const value = await p.damm.positionValue(pos.pool, pos.ourPosition);
+    if (!(value > 0) || pos.withdrawnSol === null) return { skipped: "unreliable_read" };
     const exits: ExitRules = pos.exitRulesSaved
       ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps }
       : { takeProfitBps: null, stopLossBps: null, trailingStopBps: null };
