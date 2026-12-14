@@ -23,6 +23,23 @@ describe("settings are validated before anything starts", () => {
     expect(() => parseMmConfig({ MM_COMMITMENT: "finalised" })).toThrow(/MM_COMMITMENT/);
     expect(() => parseMmConfig({ MM_LEADER: "not-a-key" })).toThrow(/MM_LEADER/);
   });
+  it("several leaders: MM_LEADERS (comma list), deduplicated, each a public key; not together with MM_LEADER", () => {
+    const A = "9BeSxFxjzrp7aMqWNYDavpMicPqCBaJWatknUkhPQoP2", B = "AhWZfMBsTagFgscRfv9fLZZEzEhbM7uo2jwJVq9eXhVQ";
+    expect(parseMmConfig({ MM_LEADERS: `${A}, ${B},${A}` })).toMatchObject({ leaders: [A, B], leader: A });
+    expect(parseMmConfig({ MM_LEADER: A })).toMatchObject({ leaders: [A], leader: A });
+    expect(parseMmConfig({}).leaders).toEqual(["BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU"]);
+    expect(() => parseMmConfig({ MM_LEADERS: `${A},nope` })).toThrow(/MM_LEADERS.*nope/);
+    expect(() => parseMmConfig({ MM_LEADERS: A, MM_LEADER: B })).toThrow(/both set/);
+    expect(() => parseMmConfig({ MM_LEADERS: " , " })).toThrow(/no wallet/);
+  });
+  it("automatic discovery: off by default; funders are public keys, not followed leaders; limit covers the configured wallets", () => {
+    const A = "6DkpcSfJiSGXY5p7FrWDaMhS2uoiVpDU6P9nS7X44ymV", F = "GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4";
+    expect(parseMmConfig({ MM_LEADER: A })).toMatchObject({ leaderFunders: [], fundMinLamports: 500_000_000n, funderPollMs: 30_000, leadersMax: 4 });
+    expect(parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: ` ${F} ` })).toMatchObject({ leaderFunders: [F] });
+    expect(() => parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: "nope" })).toThrow(/MM_LEADER_FUNDERS.*nope/);
+    expect(() => parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: A })).toThrow(/also a followed leader/);
+    expect(() => parseMmConfig({ MM_LEADERS: `${A},${F}`, MM_LEADERS_MAX: "1" })).toThrow(/MM_LEADERS_MAX/);
+  });
   it("defaults are valid and typed", () => {
     const c = parseMmConfig({});
     expect(c).toMatchObject({ maxPositions: 3, lotLamports: 100_000_000n, reserveLamports: 150_000_000n, live: false, commitment: "processed" });

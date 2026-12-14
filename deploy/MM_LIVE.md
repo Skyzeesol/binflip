@@ -117,6 +117,40 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 | `accounts_closed` | Kullanılmayan mint'lerin boş token hesapları kapatıldı, rent (`rentLamports`) cüzdana döndü. `MM_CLOSE_EMPTY_ACCOUNTS_MIN` (varsayılan 10 dk, 0 = kapalı) |
 | `leader_position_gone` | Liderin pozisyonu zincirde yok: lider kapatmış sayıldı (kaçırılan kapanış güvencesi) |
 
+## Lider cüzdanı değiştirmek / birden çok cüzdan izlemek
+
+İlginç'in operatörü aynı anda iki bot cüzdanı kullanıyor ve zaman zaman yenilerine geçiyor (7 Aralık: BviQ → 9BeSx, HGhR → AhWZf). Yeni cüzdanları bulmak için `research/ilginc/rotation_watch.mjs` kullanılır.
+
+- **Tek cüzdan:** `.env.mm` içinde `MM_LEADER=<adres>`.
+- **Birden çok cüzdan (en fazla 4):** `MM_LEADERS=<adres1>,<adres2>`; `MM_LEADER` satırı silinir (ikisi birlikte olursa servis başlamaz).
+- Her cüzdanın kaldığı yer ayrı dosyada tutulur: ilki `mm-data/leader-feed.json`, diğerleri `mm-data/leader-feed.<adresin ilk 8 harfi>.json`. Dosya içinde hangi cüzdana ait olduğu yazar; başka bir cüzdanın dosyası kullanılmaz (`.bak` olarak saklanır, o cüzdan "şu andan itibaren" izlenir). Bu yüzden cüzdan değiştirirken dosyayı elle silmek gerekmez.
+- Açık pozisyon limiti (`MM_MAX_POSITIONS`) ve SOL bütçesi tüm cüzdanlar için ortaktır.
+- Birden çok cüzdan izlenirken aynı havuzda en fazla bir pozisyonumuz olur (`open_skipped:same_pool`). Operatörün iki cüzdanı çoğunlukla aynı havuza aynı saniyede giriyor (8 Aralık: 9BeSx'in 63 açılışının 28'inde AhWZf de 0–2 sn içinde aynı havuzu açtı; AhWZf'nin girdiği 20 havuzun hepsi 9BeSx'te de var). Yani ikinci cüzdanı izlemek yeni havuz getirmez; asıl değeri, cüzdanlardan biri durduğunda diğerinden devam edebilmek.
+- Yeni açılışlar, izlenen **bütün** cüzdanlar okunabildiğinde açılır: biri okunamazsa onun kapanışları görülemeyeceği için yeni açılış durur (`stale_data`), açık pozisyonlar yönetilmeye devam eder.
+- Değişiklikten sonra servis bot boştayken yeniden başlatılır (`up -d --force-recreate mm`); başlangıç satırında `leaders` listesi görünür.
+
+### Otomatik lider takibi (`MM_LEADER_FUNDERS`)
+
+Operatör 1–2 günde bir yeni bot cüzdanına geçiyor (A ailesi: BviQ → 9BeSx → 6Dkp, fon cüzdanı `GcEZ…`; B ailesi: HGhR → AhWZ → Fce8 → 3yUL → 5Gk3, fon cüzdanı `3vc8…`). Geçiş her seferinde aynı: eski cüzdan açmayı bırakır, fon cüzdanı **yeni** bir cüzdana SOL gönderir, yeni cüzdan 3–26 dk sonra açmaya başlar.
+
+```bash
+printf 'MM_LEADER_FUNDERS=GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4\n' >> .env.mm
+```
+
+- Servis fon cüzdanının giden SOL'ünü 30 sn'de bir okur (`MM_LEADER_FUNDER_POLL_MS`). En az 0,5 SOL (`MM_LEADER_FUND_MIN_SOL`) alan ve **fonlamadan önce geçmişi olmayan** (1 saatten eski işlemi yok) bir cüzdan, fonlama işleminden itibaren lider olarak izlenmeye başlar. Eski cüzdan izlenmeye devam eder (açık kopyalarının kapanışları için).
+- Fon cüzdanı adına sadece operatör imza atabildiği için başkası bu yolla lider ekleyemez. Geçmişi olan adresler (borsa, operatörün başka cüzdanları) eklenmez (`funding_rejected`).
+- Bu yolla bulunan cüzdanın açılışı sadece motorun şekline uyuyorsa kopyalanır: genişlik = round(100 / bin step) (`open_not_engine_shape`).
+- En fazla `MM_LEADERS_MAX` (varsayılan 4) cüzdan izlenir. Fazlası olunca, elimizde kopyası olmayan ve en uzun süredir açılış yapmayan cüzdan bırakılır (`leader_dropped`). Kopyası olan cüzdan bırakılmaz.
+- İlk çalışmada fon cüzdanının geçmişi taranmaz, "şu andan" başlanır. O anda aktif olan cüzdan `MM_LEADER` ile verilir.
+- Bulunan cüzdanlar `mm-data/leader-discovery.json` dosyasında tutulur; yeniden başlatmada `.env.mm`'i değiştirmeye gerek kalmaz.
+- Kayıtlar `mm-data/leaders.<gün>.jsonl`: `leader_found`, `leader_added`, `leader_dropped`, `funding_rejected`, `over_limit`, `open_not_engine_shape`.
+- Birden çok cüzdan izlenirken aynı havuzda en fazla bir pozisyonumuz olur (yukarıda).
+- Doğrulama (11 Aralık, gerçek zincir, imleçler 7 Aralık 21:00'e alınarak): 9BeSx, 6Dkp, AhWZ, Fce8, 3yUL ve 5Gk3'ün hepsi fonlandıkları işlemde bulundu; yanlış ekleme yok.
+
+```bash
+grep -h . mm-data/leaders.*.jsonl | tail -5
+```
+
 ## Durdurma
 
 | Ne istiyorsun | Komut |

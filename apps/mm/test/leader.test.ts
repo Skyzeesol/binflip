@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { LeaderFeed, ProviderError, type SigInfo } from "../src/leaderFeed.js";
+import { LeaderFeed, ProviderError, feedStateFile, pollAll, type SigInfo } from "../src/leaderFeed.js";
 import { leaderEvents, liveOpenAllowed } from "../src/leaderEvents.js";
 import { SlotGate } from "../src/slotGate.js";
 import { serviceTick } from "../src/tick.js";
@@ -284,3 +284,65 @@ describe("service tick: housekeeping errors while the price read waits", () => {
   });
 });
 
+
+describe("several followed wallets (İlginç rotates two bot wallets at a time)", () => {
+  const OTHER = "Other11111111111111111111111111111111111111";
+
+  it("a state file of another wallet is not used: following starts from now, nothing old is replayed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "feed-"));
+    const file = path.join(dir, "leader-feed.json");
+    const old = new FakeHistory();
+    old.push(3, "old");
+    await new LeaderFeed(old.rpc(), OTHER, file, async () => {}).poll(); // the previous leader's cursor
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).leader).toBe(OTHER);
+
+    const h = new FakeHistory();
+    h.push(40, "new"); // the new wallet's history: none of it is "after" the old cursor
+    const seen: string[] = [];
+    const f = new LeaderFeed(h.rpc(), LEADER, file, async (_tx, i) => { seen.push(i.signature); });
+    expect(f.discardedFrom).toBe(OTHER);
+    expect(fs.existsSync(`${file}.${OTHER.slice(0, 8)}.bak`)).toBe(true);
+    await f.poll(); // first poll: cursor = newest, nothing handled
+    expect(seen).toEqual([]);
+    h.push(2, "next");
+    await f.poll();
+    expect(seen).toEqual(["next40", "next41"]);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).leader).toBe(LEADER);
+  });
+
+  it("an older state file without a wallet is used (the running pilot goes on from its cursor) and gets stamped", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "feed-"));
+    const file = path.join(dir, "leader-feed.json");
+    const h = new FakeHistory();
+    h.push(5);
+    fs.writeFileSync(file, JSON.stringify({ cursor: "tx2", seen: ["tx2"], retry: [] }));
+    const seen: string[] = [];
+    const f = new LeaderFeed(h.rpc(), LEADER, file, async (_tx, i) => { seen.push(i.signature); });
+    expect(f.discardedFrom).toBeUndefined();
+    await f.poll();
+    expect(seen).toEqual(["tx3", "tx4"]);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).leader).toBe(LEADER);
+  });
+
+  it("state files: the first wallet keeps the old name, the others are named after the wallet", () => {
+    expect(feedStateFile("/d", [LEADER, OTHER], 0)).toBe("/d/leader-feed.json");
+    expect(feedStateFile("/d", [LEADER, OTHER], 1)).toBe("/d/leader-feed.Other111.json");
+  });
+
+  it("pollAll: a failing wallet does not stop the other from being read, but the round counts as failed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "feed-"));
+    const a = new FakeHistory(), b = new FakeHistory();
+    a.push(1, "a"); b.push(1, "b");
+    const seen: string[] = [];
+    const fa = new LeaderFeed(a.rpc(), LEADER, path.join(dir, "a.json"), async (_tx, i) => { seen.push(i.signature); });
+    const fb = new LeaderFeed(b.rpc(), OTHER, path.join(dir, "b.json"), async (_tx, i) => { seen.push(i.signature); });
+    await pollAll([fa, fb]);
+    a.push(1, "a"); b.push(1, "b");
+    a.down = true;
+    await expect(pollAll([fa, fb])).rejects.toBeInstanceOf(ProviderError);
+    expect(seen).toEqual(["b1"]); // b was read although a failed first
+    a.down = false;
+    await pollAll([fa, fb]);
+    expect(seen).toEqual(["b1", "a1"]);
+  });
+});

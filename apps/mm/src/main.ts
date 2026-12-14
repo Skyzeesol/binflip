@@ -22,7 +22,8 @@ import { AccountWatcher } from "./accountWatcher.js";
 import { LiveMm } from "./live.js";
 import { serviceTick } from "./tick.js";
 import { leaderEvents, liveOpenAllowed } from "./leaderEvents.js";
-import { LeaderFeed } from "./leaderFeed.js";
+import { LeaderFeed, feedStateFile, pollAll } from "./leaderFeed.js";
+import { LeaderDiscovery, engineShape, walletToDrop, type FoundLeader, type ParsedTx } from "./leaderDiscovery.js";
 import { SlotGate } from "./slotGate.js";
 import { parseMmConfig, type MmConfig } from "./config.js";
 import { WriterLock, pruneJsonl } from "./writerLock.js";
@@ -48,7 +49,7 @@ try {
   console.error((err as Error).message);
   process.exit(78); // EX_CONFIG: like Binflip's config gate, before anything can trade
 }
-const LEADER = cfg.leader;
+const LEADERS = cfg.leaders;
 const TICK_MS = cfg.tickMs;
 const TX_POLL_MS = cfg.txPollMs;
 const OUT_DIR = cfg.outDir;
@@ -125,6 +126,7 @@ await runService("mm", async ({ config, log }) => {
     live = new LiveMm(new DlmmTxBuilder(conn, owner), new TxSender(conn, signer), owner, {
       lotLamports: cfg.lotLamports,
       maxPositions: cfg.maxPositions,
+      onePerPool: LEADERS.length > 1 || cfg.leaderFunders.length > 0, // the operator's wallets open the same pool within seconds
       reserveLamports: cfg.reserveLamports,
       slippageBins: cfg.slippageBins,
       priorityMicroLamports: cfg.priorityMicroLamports,
@@ -197,7 +199,7 @@ await runService("mm", async ({ config, log }) => {
   // ── leader transactions ─────────────────────────────────────────────────────
   // Durable feed (cursor + replay guard persisted; paged history; unreadable txs parked and
   // retried without blocking) → leaderEvents (strict open matching) → shadow book + live.
-  async function handleTx(tx: RawTransaction, info: { signature: string; slot: number; late: boolean }): Promise<void> {
+  async function handleTx(tx: RawTransaction, info: { signature: string; slot: number; late: boolean }, LEADER: string): Promise<void> {
     if ((tx.meta as { err?: unknown } | null)?.err) return;
     const blockTime = (tx as { blockTime?: number | null }).blockTime ?? undefined;
     const t = blockTime ?? Math.floor(Date.now() / 1000); // shadow scoring only; live opens need a real block time
@@ -211,42 +213,115 @@ await runService("mm", async ({ config, log }) => {
         await live?.onLeaderClose(ev.position); // persists the close intent before returning
         const closed = shadow.onClose(ev.position, t);
         if (closed) {
-          write("leader", { t, sig: info.signature, kind: "close", position: ev.position });
+          write("leader", { t, sig: info.signature, leader: feeds.length > 1 ? LEADER : undefined, kind: "close", position: ev.position });
           write("exits", { sig: info.signature, ...closed.exit });
         }
       } else if (!shadow.has(ev.position)) {
         const bs = await binStepOf(ev.pool);
         if (!bs) continue;
-        write("leader", { t, sig: info.signature, kind: "open", position: ev.position, pool: ev.pool, binStep: bs, lower: ev.lower, width: ev.width, side: ev.side, amountX: ev.amountX.toString(), amountY: ev.amountY.toString(), blockTime: blockTime ?? null, late: info.late || undefined });
+        lastOpenAt.set(LEADER, t);
+        write("leader", { t, sig: info.signature, leader: feeds.length > 1 ? LEADER : undefined, kind: "open", position: ev.position, pool: ev.pool, binStep: bs, lower: ev.lower, width: ev.width, side: ev.side, amountX: ev.amountX.toString(), amountY: ev.amountY.toString(), blockTime: blockTime ?? null, late: info.late || undefined });
         if (ev.side === "sol" || ev.side === "token") shadow.onOpen({ position: ev.position, pool: ev.pool, binStep: bs, range: { lower: ev.lower, upper: ev.lower + ev.width - 1, side: ev.side }, t, slot: tx.slot });
-        if (live && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime! });
+        // a wallet found through the funding wallets is copied only while it opens like the engine
+        const shapeOk = !discovery?.isFound(LEADER) || engineShape(ev.width, bs);
+        if (!shapeOk) write("leaders", { t, kind: "open_not_engine_shape", leader: LEADER, sig: info.signature, position: ev.position, pool: ev.pool, binStep: bs, width: ev.width });
+        if (live && shapeOk && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime! });
       }
     }
   }
 
-  const feed = new LeaderFeed(
+  // One durable feed per followed wallet, each with its own state file (feedStateFile). Positions
+  // are keyed by the leader's position address, which is unique across wallets, so the shadow book
+  // and the live engine need no change.
+  const makeFeed = (LEADER: string, file: string) => new LeaderFeed(
     {
       getSignaturesForAddress: (a, o) => leaderRpc.getSignaturesForAddress(a, o) as never,
       getTransaction: (sig) => leaderRpc.getTransaction(sig) as never,
       health: async () => { await leaderRpc.call("getSlot", [{ commitment: "confirmed" }]); },
     },
     LEADER,
-    path.join(OUT_DIR, "leader-feed.json"),
-    (tx, info) => handleTx(tx as unknown as RawTransaction, info),
+    file,
+    (tx, info) => handleTx(tx as unknown as RawTransaction, info, LEADER),
     {
       onUnreadable: (signature, tries) => {
-        log.warn({ signature, tries }, "leader tx never became readable; reconciling copied positions from chain");
-        write("skipped", { t: Math.floor(Date.now() / 1000), signature, tries });
+        log.warn({ leader: LEADER, signature, tries }, "leader tx never became readable; reconciling copied positions from chain");
+        write("skipped", { t: Math.floor(Date.now() / 1000), leader: LEADER, signature, tries });
         void live?.reconcileLeaderPositions("unreadable_tx");
       },
       onGap: (fetched) => {
-        log.warn({ fetched }, "leader history longer than the page limit; reconciling copied positions from chain");
+        log.warn({ leader: LEADER, fetched }, "leader history longer than the page limit; reconciling copied positions from chain");
         void live?.reconcileLeaderPositions("history_gap");
       },
     },
   );
+  // mutable: wallets found through the funding wallets are added (and idle ones dropped) at runtime
+  const feeds: LeaderFeed[] = LEADERS.map((LEADER, i) => makeFeed(LEADER, feedStateFile(OUT_DIR, LEADERS, i)));
+  const followedWallets = () => feeds.map((f) => f.state.leader!);
+  /** Follow one more wallet. `fromSig`: its history is read from that signature on (the funding). */
+  const follow = (wallet: string, fromSig?: string) => {
+    if (followedWallets().includes(wallet)) return;
+    const file = path.join(OUT_DIR, `leader-feed.${wallet.slice(0, 8)}.json`);
+    if (fromSig && !fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ leader: wallet, cursor: fromSig, seen: [], retry: [] }));
+    feeds.push(makeFeed(wallet, file));
+  };
+  const unfollow = (wallet: string) => {
+    const i = feeds.findIndex((f) => f.state.leader === wallet);
+    if (i >= 0) feeds.splice(i, 1);
+  };
+  /** Owners of the leader positions we hold a copy of (read on chain; PositionV2 owner at byte 40). null = unknown. */
+  const heldOwners = async (): Promise<Set<string> | null> => {
+    const keys = live?.leaderPositions() ?? [];
+    if (!keys.length) return new Set();
+    try {
+      const res = await rpc.call<{ value: Array<{ data: [string, string] } | null> }>("getMultipleAccounts", [keys.slice(0, 100), { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 40, length: 32 } }]);
+      return new Set(res.value.filter((a): a is { data: [string, string] } => !!a).map((a) => new PublicKey(Buffer.from(a.data[0], "base64")).toBase58()));
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, "leader position owners unreadable: no wallet is dropped");
+      return null;
+    }
+  };
+  const lastOpenAt = new Map<string, number>();
+  const addedAt = new Map<string, number>();
+
+  // Automatic leader discovery (MM_LEADER_FUNDERS): a fresh wallet funded by the operator's
+  // funding wallet becomes a leader from its funding signature on (leaderDiscovery.ts).
+  const discovery = cfg.leaderFunders.length
+    ? new LeaderDiscovery(
+      {
+        getSignaturesForAddress: (a, o) => leaderRpc.getSignaturesForAddress(a, o) as never,
+        getParsedTransaction: (sig) => leaderRpc.call<ParsedTx | null>("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]),
+      },
+      { funders: cfg.leaderFunders, minLamports: Number(cfg.fundMinLamports), stateFile: path.join(OUT_DIR, "leader-discovery.json") },
+      async (l: FoundLeader) => {
+        // from the funding on if it is recent (its first opens are copied); a funding found late
+        // (service was down) starts from now: opens older than 2 min are not copied anyway, and
+        // reading hours of a busy wallet's history would hold up the other wallets' feeds
+        const recent = l.addedAt - l.t < 600;
+        follow(l.dest, recent ? l.sig : undefined);
+        addedAt.set(l.dest, l.addedAt);
+        log.warn({ wallet: l.dest, funder: l.funder, sol: l.lamports / 1e9, sig: l.sig }, "new leader wallet found through its funding: following it");
+        write("leaders", { t: l.addedAt, kind: "leader_added", wallet: l.dest, funder: l.funder, sol: l.lamports / 1e9, sig: l.sig, from: recent ? "funding" : "now", followed: followedWallets() });
+        if (feeds.length <= cfg.leadersMax) return;
+        const held = await heldOwners();
+        const drop = held ? walletToDrop(followedWallets(), lastOpenAt, addedAt, (w) => held.has(w), new Set([l.dest])) : null;
+        if (!drop) {
+          write("leaders", { t: l.addedAt, kind: "over_limit", followed: followedWallets(), why: held ? "every other wallet holds a copy" : "owners unreadable" });
+          return;
+        }
+        unfollow(drop);
+        discovery!.markDropped(drop, l.addedAt);
+        log.warn({ wallet: drop }, "leader wallet dropped: over MM_LEADERS_MAX, least recently opening, no copy held");
+        write("leaders", { t: l.addedAt, kind: "leader_dropped", wallet: drop, lastOpenAt: lastOpenAt.get(drop) ?? null, followed: followedWallets() });
+      },
+      (w) => followedWallets().includes(w),
+      (kind, obj) => write(kind, obj),
+    )
+    : null;
+  for (const l of discovery?.foundWallets ?? []) { follow(l.dest, l.sig); addedAt.set(l.dest, l.addedAt); }
+  for (const f of feeds) if (f.discardedFrom) log.warn({ leader: f.state.leader, stateOf: f.discardedFrom }, "leader feed state belonged to another wallet: not used, following from now (old file kept as .bak)");
+  const feedSum = (fn: (f: LeaderFeed) => number) => feeds.reduce((a, f) => a + fn(f), 0);
   const pollLeader = async () => {
-    await feed.poll();
+    await pollAll(feeds); // ready only when EVERY followed wallet was read (a stalled one would hide its closes)
     if (readiness.leaderOk()) log.info("first successful leader read: new opens allowed (if pool data is fresh)");
   };
   await live?.reconcileLeaderPositions("startup");
@@ -288,6 +363,10 @@ await runService("mm", async ({ config, log }) => {
   watcher?.start();
 
   loop("leader", TX_POLL_MS, pollLeader);
+  if (discovery) {
+    loop("leader-discovery", cfg.funderPollMs, () => discovery.poll());
+    log.info({ funders: cfg.leaderFunders, minSol: Number(cfg.fundMinLamports) / 1e9, max: cfg.leadersMax, followed: followedWallets() }, "automatic leader discovery on: fresh wallets funded by these wallets are followed");
+  }
   if (scout) {
     const getJson = async (url: string) => {
       const r = await fetch(url, { signal: AbortSignal.timeout(30_000) });
@@ -331,7 +410,7 @@ await runService("mm", async ({ config, log }) => {
   const statsTimer = setInterval(() => {
     const stale = staleNow();
     const liveStatus = live?.status() ?? null;
-    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, scoutV1Open: scouts[1]?.b.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feed.state.retry.length, leaderProviderErrors: feed.providerErrors, leaderScanPending: feed.state.scan?.collected.length ?? 0, wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
+    const s = { ...shadow.summary(), scoutOpen: scout?.pools().length ?? null, scoutV1Open: scouts[1]?.b.pools().length ?? null, liveOpen: live?.openCount ?? null, live: liveStatus, stale, writeErrors, leaderRetry: feedSum((f) => f.state.retry.length), leaderProviderErrors: Math.max(...feeds.map((f) => f.providerErrors)), leaderScanPending: feedSum((f) => f.state.scan?.collected.length ?? 0), wsConnected: watcher?.connected ?? null, wsNotifications: watcher?.notifications ?? null };
     log.info(s, "mm stats");
     write("stats", { t: Math.floor(Date.now() / 1000), ...s });
     if (liveStatus) {
@@ -345,7 +424,7 @@ await runService("mm", async ({ config, log }) => {
   }, Math.min(STATS_MS, 10_000));
 
 
-  log.info({ mode: live ? "LIVE" : "shadow", leader: LEADER, tickMs: TICK_MS, ws: USE_WS, commitment: COMMITMENT, outDir: OUT_DIR }, live ? "LIVE mode: following leader, transactions ARE sent" : "shadow mode: following leader, no transactions are sent");
+  log.info({ mode: live ? "LIVE" : "shadow", leader: LEADERS[0], leaders: followedWallets(), tickMs: TICK_MS, ws: USE_WS, commitment: COMMITMENT, outDir: OUT_DIR }, live ? "LIVE mode: following leader, transactions ARE sent" : "shadow mode: following leader, no transactions are sent");
   return {
     checks: {
       tick: async () => {
@@ -353,9 +432,11 @@ await runService("mm", async ({ config, log }) => {
       },
       leader: async () => {
         // provider-wide failure (every read failing) is told apart from single parked txs
-        if (feed.providerErrors >= 3) throw new Error(`RPC provider failing: ${feed.providerErrors} polls in a row`);
+        const providerErrors = Math.max(...feeds.map((f) => f.providerErrors));
+        if (providerErrors >= 3) throw new Error(`RPC provider failing: ${providerErrors} polls in a row`);
         if (Date.now() - readiness.lastLeaderOk > 60_000) throw new Error(`leader feed stalled for ${Math.round((Date.now() - readiness.lastLeaderOk) / 1000)} s`);
-        if (feed.state.retry.length > 20) throw new Error(`${feed.state.retry.length} leader txs parked (unreadable)`);
+        const parked = feedSum((f) => f.state.retry.length);
+        if (parked > 20) throw new Error(`${parked} leader txs parked (unreadable)`);
       },
       ready: async () => {
         // "running" vs "ready": not ready until the first successful leader read (and fresh data)

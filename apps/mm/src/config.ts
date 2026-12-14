@@ -5,7 +5,13 @@ import { PublicKey } from "@solana/web3.js";
  * (e.g. MM_MAX_POSITIONS=oops used to become NaN and silently disable the position limit).
  */
 export interface MmConfig {
+  /** The first of `leaders` (kept for logs and older callers). */
   leader: string;
+  /**
+   * Wallets followed (MM_LEADERS, comma separated; MM_LEADER for one). İlginç's operator runs two
+   * bot wallets at a time and rotates them (7 Dec: BviQ → 9BeSx, HGhR → AhWZf).
+   */
+  leaders: string[];
   tickMs: number;
   txPollMs: number;
   statsMs: number;
@@ -23,6 +29,15 @@ export interface MmConfig {
   /** Live idle exit in seconds; 0 = off (default, see LiveOptions.idleSec). */
   idleExitSec: number;
   closeEmptyAccountsMin: number;
+  /**
+   * Automatic leader discovery (leaderDiscovery.ts): the operator's funding wallets. Empty = off.
+   * A fresh wallet funded with at least `fundMinLamports` from one of them is followed too.
+   */
+  leaderFunders: string[];
+  fundMinLamports: bigint;
+  funderPollMs: number;
+  /** At most this many wallets followed at once (configured + found); over it the least active idle one is dropped. */
+  leadersMax: number;
 }
 
 export class ConfigError extends Error {}
@@ -59,14 +74,31 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     return raw as T;
   };
 
-  const leader = env.MM_LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU";
-  try {
-    new PublicKey(leader);
-  } catch {
-    errors.push(`MM_LEADER=${JSON.stringify(leader)}: not a public key`);
+  if (env.MM_LEADERS && env.MM_LEADER) errors.push("MM_LEADER and MM_LEADERS are both set: use one");
+  const leaderVar = env.MM_LEADERS ? "MM_LEADERS" : "MM_LEADER";
+  const leaders = [...new Set((env.MM_LEADERS ?? env.MM_LEADER ?? "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU").split(",").map((s) => s.trim()).filter(Boolean))];
+  if (!leaders.length) errors.push(`${leaderVar}: no wallet given`);
+  if (leaders.length > 4) errors.push(`${leaderVar}: at most 4 wallets (got ${leaders.length})`);
+  for (const l of leaders) {
+    try {
+      new PublicKey(l);
+    } catch {
+      errors.push(`${leaderVar}: ${JSON.stringify(l)} is not a public key`);
+    }
+  }
+  const leaderFunders = [...new Set((env.MM_LEADER_FUNDERS ?? "").split(",").map((x) => x.trim()).filter(Boolean))];
+  if (leaderFunders.length > 4) errors.push(`MM_LEADER_FUNDERS: at most 4 wallets (got ${leaderFunders.length})`);
+  for (const f of leaderFunders) {
+    try {
+      new PublicKey(f);
+    } catch {
+      errors.push(`MM_LEADER_FUNDERS: ${JSON.stringify(f)} is not a public key`);
+    }
+    if (leaders.includes(f)) errors.push(`MM_LEADER_FUNDERS: ${f} is also a followed leader`);
   }
   const cfg: MmConfig = {
-    leader,
+    leader: leaders[0] ?? "",
+    leaders,
     tickMs: int("MM_TICK_MS", 2000, 250, 60_000),
     txPollMs: int("MM_TX_POLL_MS", 3000, 500, 60_000),
     statsMs: int("MM_STATS_MS", 60_000, 1000, 3_600_000),
@@ -84,7 +116,12 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     idleExitSec: int("MM_IDLE_EXIT_MIN", 0, 0, 1440) * 60,
     /** Close empty token accounts of unused mints every N minutes (rent back); 0 = off. */
     closeEmptyAccountsMin: int("MM_CLOSE_EMPTY_ACCOUNTS_MIN", 10, 0, 1440),
+    leaderFunders,
+    fundMinLamports: sol("MM_LEADER_FUND_MIN_SOL", 0.5, 0.01, 1000),
+    funderPollMs: int("MM_LEADER_FUNDER_POLL_MS", 30_000, 5_000, 600_000),
+    leadersMax: int("MM_LEADERS_MAX", 4, 1, 6),
   };
+  if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);
   return cfg;
 }
