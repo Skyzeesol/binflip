@@ -10,13 +10,13 @@ Zincirden ölçüldü (`pilot_6dkp.csv`; araç: `research/ilginc/pilot_positions
 |---|---|---|---|
 | BviQ (26 Kas – 8 Ara 21:50) | 62 | −0,161 | −%1,8 |
 | 9BeSx (8 – 11 Ara) | 9 | −0,041 | −%3,4 |
-| 6Dkp (11 Ara 16:55 – şimdi) | 10 | −0,011 | −%0,9 |
-| Toplam (26 Kas'tan beri) | 81 | −0,213 | |
+| 6Dkp (11 Ara 16:55 – 14 Ara) | 11 | −0,004 | −%0,3 |
+| Toplam (26 Kas'tan beri) | 82 | −0,206 | |
 
 Aynı tablodan, sadece pozisyona bağlı işlemlerle. 10 Ara paketindeki −%2,6 (BviQ), satılmamış token hesaplarının kirasını da maliyete katıyordu.
 
 - **Kapanan kopyalar:** 6Dkp döneminde işlem ücreti toplamı 0,0011 SOL. Hiçbir kopyada satılmamış token kalmadı (10 Ara düzeltmesi çalışıyor). Bin array kirası ödenmedi.
-- **Açık kopya:** 1 tane, CARDS (`H4H4S3…`), 12 Ara 14:59'dan beri açık ve 85 kez taşındı. Değeri 0,091 SOL; cüzdanda bekleyen 2,5 CARDS ile birlikte yaklaşık −0,015 SOL. 6Dkp de aynı havuzda hâlâ duruyor.
+- **CARDS kopyası** (`H4H4S3…`): 12 Ara 14:59'da açıldı, 90 kez taşındı, 14 Ara 19:53'te kapandı. Kalan token satıldı. Net **+0,0068 SOL (+%5,6)**.
 - **6Dkp stratejiyi değiştirdi:** 14 Ara itibarıyla 21 açık pozisyonu var, çoğu ~7 SOL (DOGE, WBTC, HYPE, ZEC, PUMP…) ve uzun tutuluyor. Tek pozisyon hakkıyla bunların sadece birini kopyalıyoruz; CARDS 2 gündür hakkı dolduruyor.
 
 ## 2. Scout ileri testi (sanal pozisyonlar)
