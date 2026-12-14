@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
 import { PublicKey } from "@solana/web3.js";
@@ -146,6 +146,16 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
       .orderBy(desc(schema.positions.createdAt))
       .limit(100);
     const others = await db.select({ id: schema.positions.id }).from(schema.positions).where(eq(schema.positions.pool, address)).limit(1);
+    // Our own actions in this pool for the chart (Met Flipper's trade bubbles), current mode, last 30 days.
+    const ids = mine.filter((m) => m.dryRun === (config.mode !== "live")).map((m) => m.id);
+    const acts = ids.length
+      ? await db
+          .select({ at: schema.txs.updatedAt, kind: schema.txs.kind, reason: schema.txs.reason, status: schema.txs.status, dryRun: schema.txs.dryRun })
+          .from(schema.txs)
+          .where(and(inArray(schema.txs.positionId, ids), inArray(schema.txs.kind, ["open", "flip", "close", "compound", "rebalance"]), gte(schema.txs.updatedAt, new Date(Date.now() - 30 * 86_400_000))))
+          .orderBy(desc(schema.txs.updatedAt))
+          .limit(300)
+      : [];
     return {
       protocol,
       pool: row,
@@ -175,6 +185,9 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
         closedAt: p.closedAt,
       })),
       known: others.length > 0,
+      marks: acts
+        .filter((a) => a.status === "confirmed" || (a.dryRun && a.status === "planned"))
+        .map((a) => ({ t: Math.floor(a.at.getTime() / 1000), mark: chartMark(a.kind, a.reason), reason: a.reason })),
       /** null = the mint could not be read (opening will refuse until it can). */
       tokenRisk: risk,
       links: {
@@ -337,4 +350,15 @@ export function toOpenJob(
     ...(b.autoReopenCount && b.autoReopenCount > 0 ? { autoReopen: { left: b.autoReopenCount, sizing: b.autoReopenSizing ?? "fixed" } } : {}),
     ...(chatId ? { chatId } : {}),
   };
+}
+
+/** One letter per action on the price chart: E open, F flip, B back flip, R rebalance/reshape, C compound/close, TP, SL. */
+export function chartMark(kind: string, reason: string | null): string {
+  if (kind === "open") return "E";
+  if (kind === "flip") return reason === "back_flip" ? "B" : "F";
+  if (kind === "rebalance") return "R";
+  if (kind === "compound") return "+";
+  if (reason === "take_profit" || reason === "trailing_stop") return "TP";
+  if (reason === "stop_loss" || reason === "stop_loss_bounce" || reason === "hard_stop") return "SL";
+  return "C";
 }

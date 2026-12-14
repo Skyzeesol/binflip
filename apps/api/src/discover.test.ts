@@ -26,3 +26,13 @@ describe("fee/tvl change", () => {
     expect(feeTvlChange({ "30m": 2, "1h": 2 }, "30m")).toBeNull();
   });
 });
+
+describe("new pool · older token", () => {
+  it("fresh pool on a token older than 3 days", async () => {
+    const { newPoolOlderToken } = await import("./discover.js");
+    expect(newPoolOlderToken(5, 100)).toBe(true);
+    expect(newPoolOlderToken(30, 100)).toBe(false);
+    expect(newPoolOlderToken(5, 48)).toBe(false);
+    expect(newPoolOlderToken(null, 100)).toBe(false);
+  });
+});

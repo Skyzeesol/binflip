@@ -134,6 +134,14 @@ export function registerDiscover(app: FastifyInstance<any, any, any, any>, db: D
     minHolders: z.coerce.number().optional(),
     maxAgeH: z.coerce.number().optional(),
     hasPool: z.enum(["any", "yes", "no"]).default("any"),
+    /** Best pool's Fee/TVL over 1h (%), its base fee (%), token-wide 5 min volume ($). */
+    minFeeTvl: z.coerce.number().optional(),
+    minBaseFee: z.coerce.number().optional(),
+    minVolume5m: z.coerce.number().optional(),
+    /** Only tokens whose best pool is under a day old while the token is over 3 days old. */
+    newPoolOlderToken: z.enum(["true", "false"]).default("false"),
+    /** Met Flipper: tokens missing a filtered value are hidden unless this is on. */
+    includeMissing: z.enum(["true", "false"]).default("false"),
   });
 
   app.get("/v1/discover", async (req, reply) => {
@@ -227,7 +235,17 @@ export function registerDiscover(app: FastifyInstance<any, any, any, any>, db: D
           smartLps: smart.get(String(t.id)) ?? 0,
           pools: ps.length,
           liquidity: ps.reduce((s, p) => s + num(p.tvl), 0),
-          bestPool: best ? { address: String(best.address), feeTvl: ft(best), feeTvlChange: ftc(best), binStep: num(best.pool_config?.bin_step), tvl: num(best.tvl) } : null,
+          bestPool: best
+            ? {
+                address: String(best.address),
+                feeTvl: ft(best),
+                feeTvlChange: ftc(best),
+                binStep: num(best.pool_config?.bin_step),
+                baseFee: num(best.pool_config?.base_fee_pct),
+                tvl: num(best.tvl),
+                ageH: best.created_at ? (now - num(best.created_at)) / 3_600_000 : null,
+              }
+            : null,
           poolList: ps.map((p) => ({ address: String(p.address), name: String(p.name), binStep: num(p.pool_config?.bin_step), baseFee: num(p.pool_config?.base_fee_pct), tvl: num(p.tvl), volume24h: num(p.volume?.["24h"]), fees24h: num(p.fees?.["24h"]), feeTvl: ft(p), feeTvlChange: ftc(p) })),
         };
       });
@@ -237,17 +255,26 @@ export function registerDiscover(app: FastifyInstance<any, any, any, any>, db: D
       if (q.preset === "new") rows.sort((a, b) => (a.ageH ?? 1e9) - (b.ageH ?? 1e9));
       // Hide risky: drops scores under 40 and tokens with no audit data (no score to pass with).
       if (q.hideRisky === "true") rows = rows.filter((r) => r.safety !== null && r.safety >= 40);
-      rows = rows.filter(
+      const rowsTagged = rows.map((r) => ({ ...r, newPoolOlderToken: newPoolOlderToken(r.bestPool?.ageH ?? null, r.ageH) }));
+      const keepMissing = q.includeMissing === "true";
+      // A filter on a value the token doesn't have: hidden by default, shown with "include missing" (Met Flipper).
+      const ok = (v: number | null | undefined, test: (v: number) => boolean, limit: number | undefined) =>
+        limit === undefined ? true : v === null || v === undefined || !Number.isFinite(v) || v === 0 ? keepMissing : test(v);
+      const filtered = rowsTagged.filter(
         (r) =>
-          (q.minMcap === undefined || r.mcap >= q.minMcap) &&
-          (q.maxMcap === undefined || r.mcap <= q.maxMcap) &&
-          (q.minLiquidity === undefined || r.liquidity >= q.minLiquidity) &&
-          (q.minVolume === undefined || r.volume24h >= q.minVolume) &&
-          (q.minHolders === undefined || r.holders >= q.minHolders) &&
-          (q.maxAgeH === undefined || (r.ageH !== null && r.ageH <= q.maxAgeH)) &&
+          ok(r.mcap, (v) => v >= q.minMcap!, q.minMcap) &&
+          ok(r.mcap, (v) => v <= q.maxMcap!, q.maxMcap) &&
+          ok(r.liquidity, (v) => v >= q.minLiquidity!, q.minLiquidity) &&
+          ok(r.volume24h, (v) => v >= q.minVolume!, q.minVolume) &&
+          ok(r.holders, (v) => v >= q.minHolders!, q.minHolders) &&
+          ok(r.ageH, (v) => v <= q.maxAgeH!, q.maxAgeH) &&
+          ok(r.bestPool?.feeTvl["1h"], (v) => v >= q.minFeeTvl!, q.minFeeTvl) &&
+          ok(r.bestPool?.baseFee, (v) => v >= q.minBaseFee!, q.minBaseFee) &&
+          ok(r.volume5m, (v) => v >= q.minVolume5m!, q.minVolume5m) &&
+          (q.newPoolOlderToken === "false" || r.newPoolOlderToken) &&
           (q.hasPool === "any" || (q.hasPool === "yes") === r.pools > 0),
       );
-      return { preset: q.preset, floor, updatedAt: new Date().toISOString(), rows };
+      return { preset: q.preset, floor, updatedAt: new Date().toISOString(), rows: filtered };
     } catch (err) {
       return reply.code(502).send({ error: `veri alınamadı: ${(err as Error).message}` });
     }
@@ -258,4 +285,9 @@ async function balance(url: string, address: string): Promise<number> {
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBalance", params: [address] }), signal: AbortSignal.timeout(8_000) });
   const b = (await res.json()) as { result?: { value: number } };
   return (b.result?.value ?? 0) / 1e9;
+}
+
+/** "new pool · older token": a fresh pool (< 24 h) on a token that has been around (> 72 h) — new liquidity, known token. */
+export function newPoolOlderToken(poolAgeH: number | null, tokenAgeH: number | null): boolean {
+  return poolAgeH !== null && tokenAgeH !== null && poolAgeH < 24 && tokenAgeH > 72;
 }

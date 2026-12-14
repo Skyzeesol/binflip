@@ -17,7 +17,8 @@ interface Token {
   organicScore: number | null; top10Pct: number | null; devPct: number | null;
   mintRevoked: boolean; freezeRevoked: boolean; safety: number | null; safetyLabel: "safe" | "caution" | "risky" | null;
   smartLps: number; pools: number; liquidity: number;
-  bestPool: { address: string; feeTvl: Record<Win, number>; feeTvlChange: Record<Win, number | null>; binStep: number; tvl: number } | null;
+  bestPool: { address: string; feeTvl: Record<Win, number>; feeTvlChange: Record<Win, number | null>; binStep: number; baseFee?: number; tvl: number; ageH?: number | null } | null;
+  newPoolOlderToken?: boolean;
   poolList: PoolLite[];
 }
 interface Res { preset: Preset; floor: string | null; updatedAt: string; rows: Token[] }
@@ -50,8 +51,24 @@ const COLS: ReadonlyArray<{ id: Col; label: string; on: boolean }> = [
   { id: "volchg1h", label: "Vol change 1H", on: false },
 ];
 
-interface Filters { minMcap: string; maxMcap: string; minLiquidity: string; minVolume: string; minHolders: string; maxAgeH: string }
-const NOF: Filters = { minMcap: "", maxMcap: "", minLiquidity: "", minVolume: "", minHolders: "", maxAgeH: "" };
+interface Filters {
+  minMcap: string;
+  maxMcap: string;
+  minLiquidity: string;
+  minVolume: string;
+  minHolders: string;
+  maxAgeH: string;
+  minFeeTvl: string;
+  minBaseFee: string;
+  minVolume5m: string;
+  /** "true" / "" */
+  newPoolOlderToken: string;
+  includeMissing: string;
+}
+const NOF: Filters = { minMcap: "", maxMcap: "", minLiquidity: "", minVolume: "", minHolders: "", maxAgeH: "", minFeeTvl: "", minBaseFee: "", minVolume5m: "", newPoolOlderToken: "", includeMissing: "" };
+/** Met Flipper defaults as a starting preset: 5m volume $2k, TVL $5k, MCAP $100k–$50M, base fee ≥ 0.5%. */
+const STARTER: Filters = { ...NOF, minVolume5m: "2000", minLiquidity: "5000", minMcap: "100000", maxMcap: "50000000", minBaseFee: "0.5" };
+type SavedPreset = { name: string; f: Filters };
 
 /** LP Agent "Discover": pick the token first (volume, Fee/TVL, safety, smart LPs), then its best pool. */
 export default function DiscoverPage() {
@@ -105,7 +122,7 @@ export default function DiscoverPage() {
       </th>
     );
   const nCols = 2 + cols.shown.size;
-  const activeF = Object.values(f).filter((v) => v !== "").length;
+  const activeF = Object.entries(f).filter(([k, v]) => v !== "" && k !== "includeMissing").length;
 
   return (
     <main className="page page-full" lang="en">
@@ -166,7 +183,7 @@ export default function DiscoverPage() {
                         <span className={`caret ${open === t.mint ? "open" : ""}`}>›</span>
                         <TokenIcon icon={t.icon} symbol={t.symbol} />
                         <div className="tok-text">
-                          <div className="tok-top"><b>{t.symbol}</b>{t.verified && <span className="pos small" title="Verified">✓</span>}<span className="muted small">{t.pools ? `${t.pools >= 10 ? "10+" : t.pools} pool` : "no pool"}</span></div>
+                          <div className="tok-top"><b>{t.symbol}</b>{t.verified && <span className="pos small" title="Verified">✓</span>}<span className="muted small">{t.pools ? `${t.pools >= 10 ? "10+" : t.pools} pool` : "no pool"}</span>{t.newPoolOlderToken && <span className="chip small" title="Havuz 24 saatten yeni, token 3 günden eski">new pool · older token</span>}</div>
                           <div className="tok-sub"><span className="muted">{t.name?.slice(0, 18)}</span><CopyBtn text={t.mint} />{t.launchpad && <span className="lp-tag">{t.launchpad}</span>}</div>
                         </div>
                       </div>
@@ -256,7 +273,24 @@ function FiltersPop({ f, setF, active }: { f: Filters; setF: (f: Filters) => voi
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, [open]);
+  const [saved, setSaved] = useState<SavedPreset[]>([]);
+  useEffect(() => {
+    try {
+      setSaved(JSON.parse(localStorage.getItem("binflip.discoverPresets") ?? "[]") as SavedPreset[]);
+    } catch {
+      /* storage blocked */
+    }
+  }, []);
+  const store = (list: SavedPreset[]) => {
+    setSaved(list);
+    try {
+      localStorage.setItem("binflip.discoverPresets", JSON.stringify(list));
+    } catch {
+      /* storage blocked */
+    }
+  };
   const conv = (v: string) => {
+    if (v === "true") return v;
     const m = v.trim().toLowerCase().match(/^([\d.]+)\s*([kmb])?$/);
     if (!m) return "";
     return String(Number(m[1]) * (m[2] === "k" ? 1e3 : m[2] === "m" ? 1e6 : m[2] === "b" ? 1e9 : 1));
@@ -274,8 +308,30 @@ function FiltersPop({ f, setF, active }: { f: Filters; setF: (f: Filters) => voi
             {field("minVolume", "Min Volume 24H ($)")}
             {field("minHolders", "Min Holders")}
             {field("maxAgeH", "Max Age (saat)")}
+            {field("minVolume5m", "Min Volume 5M ($)")}
+            {field("minFeeTvl", "Min Fee/TVL 1H (%)")}
+            {field("minBaseFee", "Min base fee (%)")}
           </div>
+          <label className="check small"><input type="checkbox" checked={draft.newPoolOlderToken === "true"} onChange={(e) => setDraft({ ...draft, newPoolOlderToken: e.target.checked ? "true" : "" })} /><span>New pool · older token<div className="hint">Havuzu 24 saatten yeni, token'ı 3 günden eski olanlar: bilinen token'a yeni likidite.</div></span></label>
+          <label className="check small"><input type="checkbox" checked={draft.includeMissing === "true"} onChange={(e) => setDraft({ ...draft, includeMissing: e.target.checked ? "true" : "" })} /><span>Verisi eksik olanları da göster<div className="hint">Kapalıyken, filtrelediğin bir değeri bilinmeyen token gizlenir.</div></span></label>
           <div className="small muted">Tutarlarda 500k, 1.5m yazabilirsin.</div>
+          <div className="row" style={{ alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span className="small muted">Presets:</span>
+            <button className="btn btn-sm" onClick={() => setDraft(STARTER)} title="5M hacim $2k, TVL $5k, MCAP $100k–$50M, base fee ≥ %0,5">Starter</button>
+            {saved.map((x) => (
+              <span key={x.name} className="chip">
+                <button className="btn btn-sm btn-ghost" onClick={() => setDraft({ ...NOF, ...x.f })}>{x.name}</button>
+                <button className="btn btn-sm btn-ghost" aria-label="Sil" onClick={() => store(saved.filter((y) => y.name !== x.name))}>✕</button>
+              </span>
+            ))}
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                const name = window.prompt("Preset adı")?.trim();
+                if (name) store([...saved.filter((y) => y.name !== name), { name: name.slice(0, 24), f: Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, conv(v)])) as unknown as Filters }]);
+              }}
+            >Save</button>
+          </div>
           <div className="pop-foot">
             <button className="btn" onClick={() => (setDraft(NOF), setF(NOF), setOpen(false))}>Clear</button>
             <button className="btn btn-primary" onClick={() => (setF(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, conv(v)])) as unknown as Filters), setOpen(false))}>Apply</button>

@@ -7,7 +7,11 @@ export type Candle = { t: number; o: number; h: number; l: number; c: number; v:
 const TFS = ["1m", "5m", "15m", "30m", "1h", "4h", "12h", "24h"] as const;
 
 /** Price candles (pool's own trades, in SOL) with optional Min/Max price lines for a range. */
-export function CandleChart({ pool, protocol, lines, height = 340 }: { pool: string; protocol: string; lines?: { min: number; max: number } | null; height?: number }) {
+export type ChartMark = { t: number; mark: string; reason: string | null };
+const MARK_COLOR: Record<string, string> = { E: "#4f8cff", F: "#f5c542", B: "#b07cff", R: "#7cc4ff", "+": "#8a8f98", TP: "var(--pos)", SL: "var(--neg)", C: "#8a8f98" };
+const MARK_TR: Record<string, string> = { E: "açılış", F: "flip", B: "geri flip", R: "rebalance / reshape", "+": "compound", TP: "kâr ile kapanış", SL: "zararla kapanış", C: "kapanış" };
+
+export function CandleChart({ pool, protocol, lines, marks = [], height = 340 }: { pool: string; protocol: string; lines?: { min: number; max: number } | null; marks?: ChartMark[]; height?: number }) {
   const [tf, setTf] = useState<(typeof TFS)[number]>("5m");
   const [data, setData] = useState<Candle[]>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -85,6 +89,24 @@ export function CandleChart({ pool, protocol, lines, height = 340 }: { pool: str
                 <rect x={x - cw * 0.35} y={y(Math.max(d.o, d.c))} width={Math.max(1, cw * 0.7)} height={Math.max(1, Math.abs(y(d.o) - y(d.c)))} fill={col}>
                   <title>{`${new Date(d.t * 1000).toLocaleString("tr-TR")}\nA ${fmt(d.o)} Y ${fmt(d.h)} D ${fmt(d.l)} K ${fmt(d.c)}`}</title>
                 </rect>
+              </g>
+            );
+          })}
+          {marks.map((m, k) => {
+            // The candle whose window holds the action; actions older than the chart are not drawn.
+            const step = data.length > 1 ? data[1]!.t - data[0]!.t : 60;
+            if (m.t < data[0]!.t || m.t >= data[data.length - 1]!.t + step) return null;
+            let i = data.findIndex((d, j) => m.t >= d.t && (j === data.length - 1 || m.t < data[j + 1]!.t));
+            if (i < 0) i = data.length - 1;
+            const d = data[i]!;
+            const x = P.l + i * cw + cw / 2;
+            const yy = Math.max(P.t + 9, y(d.h) - 12 - (k % 2) * 4);
+            const col = MARK_COLOR[m.mark] ?? "#8a8f98";
+            return (
+              <g key={`${m.t}-${k}`}>
+                <circle cx={x} cy={yy} r={m.mark.length > 1 ? 10 : 8} fill={col} opacity="0.92" />
+                <text x={x} y={yy + 3.5} fontSize="9.5" textAnchor="middle" fill="#111" fontWeight="700">{m.mark}</text>
+                <title>{`${new Date(m.t * 1000).toLocaleString("tr-TR")}: ${MARK_TR[m.mark] ?? m.mark}${m.reason ? ` (${m.reason})` : ""}`}</title>
               </g>
             );
           })}

@@ -654,3 +654,10 @@ Aşağı flip'te (kademeli ve dipte) token'ın nereye konacağı: `management_pa
 ## 42. Token uyarıları (Token-2022) (15 Aralık 2026)
 
 `core/solana/mintRisk.ts`: mint hesabı doğrudan okunur (spl-token bağımlılığı yok; TLV çözücü, USDC ve PYUSD'nin gerçek hesaplarıyla test edildi). **Panel/Telegram açılışında** (`manualOpen`) şunlar açılışı durdurur: permanent delegate, aktif transfer hook, varsayılan donuk hesap, transfer edilemez, durdurulmuş (pausable), gizli mint/burn, tanınmayan uzantı, tanınmayan token programı, okunamayan mint. Transfer vergisi, Ayarlar → Security → "Allow tokens with a transfer tax" (`users.prefs.allowTransferTax`, varsayılan kapalı) açık değilse durdurur. Freeze authority sadece uyarı (bildirime eklenir). Havuz sayfası aynı kontrolü gösterir (10 dk önbellek). **Kopyalar bu kontrolden geçmez** (LP Agent'la ayrışmamak için, §22).
+
+## 43. Takvim aylık özet, Discover filtreleri, grafikte işlem işaretleri (15 Aralık 2026, Met Flipper'den)
+
+- **PnL takvimi:** ay başlığının altında aylık özet satırı (PnL, kazanma oranı, kapanış ve flip sayısı, fee, en iyi / en kötü gün). `portfolioMath.monthStats`; API `months` (kapanışlar + onaylanmış flip işlemleri).
+- **Discover filtreleri:** Min Volume 5M, Min Fee/TVL 1H, Min base fee, "New pool · older token" (havuz < 24 saat, token > 3 gün: bilinen token'a yeni likidite; satırda rozet), "Verisi eksik olanları da göster" (kapalıyken filtrelenen değeri bilinmeyen token gizlenir). Hazır ayarlar: Starter + kullanıcının kaydettikleri (tarayıcıda, `binflip.discoverPresets`).
+- **Havuz grafiğinde işlem işaretleri:** son 30 günün bu havuzdaki işlemleri mumların üstünde: E = açılış, F = flip, B = geri flip, + = compound, R = rebalance, TP / SL / C = kapanış (`chartMark`). Sadece onaylanmış (denemede planlanmış) işlemler; grafiğin zaman aralığı dışındakiler çizilmez.
+- **Alınmayanlar:** Pool Intel (kendi indeksleyicimiz gerekir), flip sonrası compound'un aynı rebalance'a katılması (zincir işi), Discord bildirimleri.

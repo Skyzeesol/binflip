@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { api, post } from "@/lib/api";
 import type { Account, Prefs } from "@/lib/types";
 import { Amount, compact } from "@/components/Num";
-import { CandleChart } from "@/components/pools/Candles";
+import { CandleChart, type ChartMark } from "@/components/pools/Candles";
 import { closedAt } from "@/components/portfolio/Positions";
 import { SELL_STYLES, short, type SellStyle } from "@/lib/format";
 import type { PoolRow } from "../page";
@@ -19,6 +19,8 @@ interface PoolPage {
   volume24h: number;
   feeTvl: Record<string, number>;
   dynamicFeePct: number;
+  /** Our actions in this pool for the chart. */
+  marks?: ChartMark[];
   /** Mint checks; null = unreadable (opening refuses until it can be read). */
   tokenRisk?: { blockers: string[]; warnings: string[]; transferFeeBps: number; program: string } | null;
   maxFeePct: number;
@@ -100,7 +102,7 @@ export default function PoolPage({ params }: { params: Promise<{ address: string
 
       <div className="pool-grid">
         <div className="stack" style={{ minWidth: 0 }}>
-          <section className="card card-pad">{p && <CandleChart pool={address} protocol={protocol} lines={lines} />}</section>
+          <section className="card card-pad">{p && <CandleChart pool={address} protocol={protocol} lines={lines} marks={d?.marks ?? []} />}</section>
           {d?.token && (
             <section className="card card-pad pool-token">
               <Stat l="Organic Score" v={d.token.organicScore === null ? "—" : d.token.organicScore.toFixed(0)} cls={d.token.organicScore !== null && d.token.organicScore < 50 ? "neg" : ""} />
@@ -330,7 +332,7 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
       </div>
       <div className="row3">
         <label className="field small" title="TP, trailing ya da aralık üstü süresiyle kapanınca aynı havuzda aynı ayarlarla yeniden aç. SL/hard stop'tan sonra açılmaz.">AUTO reopen ×<input type="number" min={0} max={50} placeholder="kapalı" value={reopen} onChange={(e) => setReopen(e.target.value)} /></label>
-        <label className="field small">Reopen size<select value={reopenSizing} onChange={(e) => setReopenSizing(e.target.value as "fixed" | "dynamic")}><option value="fixed">Fixed (ilk tutar)</option><option value="dynamic">Dynamic (kapanış değeri)</option></select></label>
+        <label className="field small">Reopen size<select value={reopenSizing} onChange={(e) => setReopenSizing(e.target.value as "fixed" | "dynamic")}><option value="fixed" title="İlk tutar">Fixed</option><option value="dynamic" title="Kapanıştaki değer">Dynamic</option></select></label>
       </div>
 
       <div className="cost">
