@@ -224,6 +224,15 @@ export default function SettingsPage() {
       )}
 
       {tab === "security" && (
+        <>
+        <section className="card card-pad stack">
+          <h3 style={{ margin: 0 }}>Token warnings</h3>
+          <p className="muted small" style={{ margin: 0 }}>Panelden ve Telegram'dan açılışta token'ın mint hesabı okunur. Permanent delegate, aktif transfer hook, varsayılan donuk hesap, transfer edilemez, durdurulmuş ya da tanınmayan Token-2022 uzantısı olan token'lar açılmaz. Freeze authority sadece uyarıdır. Kopyalar bu kontrolden geçmez (LP Agent gibi).</p>
+          <label className="check">
+            <input type="checkbox" checked={prefs.allowTransferTax ?? false} onChange={(e) => void savePrefs({ ...prefs, allowTransferTax: e.target.checked })} />
+            <span>Allow tokens with a transfer tax<div className="hint">Kapalıyken transfer vergili token'lar açılmaz. Vergi her flip, compound ve kapanışta yeniden kesilir; küçük bir vergi bile flip kârını yiyebilir.</div></span>
+          </label>
+        </section>
         <section className="card card-pad stack">
           <h3 style={{ margin: 0 }}>Token filters</h3>
           <p className="muted small" style={{ margin: 0 }}>Bir pozisyon açılmadan ya da kopyalanmadan önce uygulanır. Geçemeyen token atlanır; Kopya Kayıtları hangi filtrenin durdurduğunu gösterir.</p>
@@ -247,6 +256,7 @@ export default function SettingsPage() {
           </div>
           <div><button className="btn btn-primary" onClick={saveRisk}>Save filters</button></div>
         </section>
+        </>
       )}
 
       {tab === "notify" && (

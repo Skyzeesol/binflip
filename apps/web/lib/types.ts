@@ -210,4 +210,5 @@ export interface Account {
 export interface Prefs {
   notify: Record<string, boolean>;
   autoTpSl: { enabled: boolean; takeProfitPct: number; stopLossPct: number };
+  allowTransferTax?: boolean;
 }

@@ -19,6 +19,8 @@ interface PoolPage {
   volume24h: number;
   feeTvl: Record<string, number>;
   dynamicFeePct: number;
+  /** Mint checks; null = unreadable (opening refuses until it can be read). */
+  tokenRisk?: { blockers: string[]; warnings: string[]; transferFeeBps: number; program: string } | null;
   maxFeePct: number;
   token: { symbol: string | null; name: string | null; icon: string | null; organicScore: number | null; mcapUsd: number | null; holders: number | null; volume24hUsd: number | null; createdAt: string | null } | null;
   mine: Array<{ id: string; state: string; dryRun: boolean; source: string; origin: string | null; strategy: string | null; invested: number; value: number | null; lower: number | null; upper: number | null; openedAt: string; closedAt: string | null }>;
@@ -75,6 +77,14 @@ export default function PoolPage({ params }: { params: Promise<{ address: string
               </div>
             </div>
           </div>
+          {d && (
+            <div className="small" style={{ flexBasis: "100%" }}>
+              {d.tokenRisk === null && <span className="neg">⚠️ Token kontrolü okunamadı; açılış bu kontrol yapılana kadar reddedilir.</span>}
+              {d.tokenRisk && d.tokenRisk.blockers.length > 0 && <span className="neg">⛔ Token riskli, açılmaz: {d.tokenRisk.blockers.join("; ")}</span>}
+              {d.tokenRisk && d.tokenRisk.blockers.length === 0 && d.tokenRisk.warnings.length > 0 && <span style={{ color: "var(--warn)" }}>⚠️ {d.tokenRisk.warnings.join("; ")}</span>}
+              {d.tokenRisk && d.tokenRisk.blockers.length === 0 && d.tokenRisk.warnings.length === 0 && <span className="muted">Token kontrolü: {d.tokenRisk.program === "token2022" ? "Token-2022, " : ""}riskli uzantı yok, freeze authority yok. Bu bir güvenlik garantisi değil.</span>}
+            </div>
+          )}
           <div className="pool-stats">
             <Stat l="Price" v={`${p.price.toPrecision(4)} SOL`} />
             <Stat l="MCAP" v={p.base.mcap ? money(p.base.mcap) : "—"} />

@@ -4,7 +4,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
 import { PublicKey } from "@solana/web3.js";
-import { PROGRAM_IDS, QUEUES, TokenInfoClient, binsForRange, type Config, type OpenJob } from "@binflip/core";
+import { PROGRAM_IDS, QUEUES, TokenInfoClient, binsForRange, createConnection, mintBlockers, mintRisk, mintWarnings, type Config, type OpenJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 import { MeteoraData, jupTokens, num, poolRow } from "./meteora.js";
 import { hardStopDeepEnough } from "./settings.js";
@@ -24,6 +24,18 @@ const positionRent = (bins: number) => 0.0573 + Math.max(0, bins - 70) * 0.00066
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, config: Config, meteora: MeteoraData) {
+  const rpc = createConnection(config.SOLANA_RPC_URL);
+  /** Token warnings per mint (they rarely change): 10 min cache. */
+  const riskCache = new Map<string, { at: number; v: { blockers: string[]; warnings: string[]; transferFeeBps: number; program: string } | null }>();
+  const tokenRisk = async (mint: string) => {
+    const hit = riskCache.get(mint);
+    if (hit && Date.now() - hit.at < 600_000) return hit.v;
+    const v = await mintRisk(rpc, mint)
+      .then((r) => ({ blockers: mintBlockers(r), warnings: mintWarnings(r), transferFeeBps: r.transferFeeBps, program: r.program }))
+      .catch(() => null);
+    riskCache.set(mint, { at: Date.now(), v });
+    return v;
+  };
   const tokens = new TokenInfoClient();
   const openQueue = new Queue<OpenJob>(QUEUES.OPEN, { connection: { url: config.REDIS_URL } as never });
 
@@ -126,7 +138,7 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
       return reply.code(404).send({ error: `havuz bulunamadı: ${(err as Error).message}` });
     }
     const row = poolRow(raw, "24h");
-    const info = await tokens.get(row.base.mint).catch(() => null);
+    const [info, risk] = await Promise.all([tokens.get(row.base.mint).catch(() => null), tokenRisk(row.base.mint)]);
     const mine = await db
       .select()
       .from(schema.positions)
@@ -163,6 +175,8 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
         closedAt: p.closedAt,
       })),
       known: others.length > 0,
+      /** null = the mint could not be read (opening will refuse until it can). */
+      tokenRisk: risk,
       links: {
         meteora: `https://app.meteora.ag/${protocol === "dlmm" ? "dlmm" : "dammv2"}/${address}`,
         dexscreener: `https://dexscreener.com/solana/${address}`,

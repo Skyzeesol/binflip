@@ -339,11 +339,13 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
   const Prefs = z.object({
     notify: z.record(z.string(), z.boolean()).optional(),
     autoTpSl: z.object({ enabled: z.boolean(), takeProfitPct: z.number().min(0.1).max(10_000), stopLossPct: z.number().min(0.1).max(100) }).optional(),
+    /** Met Flipper: tokens with a transfer tax are refused for new opens unless this is on. */
+    allowTransferTax: z.boolean().optional(),
   });
   app.get("/v1/prefs", async (req) => {
     const [u] = await db.select({ prefs: schema.users.prefs }).from(schema.users).where(eq(schema.users.id, req.userId!));
     const p = (u?.prefs ?? {}) as z.infer<typeof Prefs>;
-    return { notify: { ...Object.fromEntries(NOTIFICATION_KINDS.map((k) => [k, true])), ...(p.notify ?? {}) }, autoTpSl: p.autoTpSl ?? { enabled: false, takeProfitPct: 10, stopLossPct: 10 } };
+    return { notify: { ...Object.fromEntries(NOTIFICATION_KINDS.map((k) => [k, true])), ...(p.notify ?? {}) }, autoTpSl: p.autoTpSl ?? { enabled: false, takeProfitPct: 10, stopLossPct: 10 }, allowTransferTax: p.allowTransferTax ?? false };
   });
   app.put("/v1/prefs", async (req) => {
     const body = Prefs.parse(req.body);

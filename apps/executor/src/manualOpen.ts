@@ -9,6 +9,9 @@ import {
   DammTxBuilder,
   binsForRange,
   exitBps,
+  mintBlockers,
+  mintRisk,
+  mintWarnings,
   autoReopenFrom,
   createConnection,
   type BuiltTxs,
@@ -103,6 +106,19 @@ export function startManualOpen(p: {
       mintY = info.mintB;
     }
 
+    // Token warnings (Met Flipper): Token-2022 extensions that would hurt the position stop the open before any
+    // transaction; a freeze authority only warns. An unreadable mint stops it too (no check is not an approval).
+    const tokenMint = mintX === WSOL_MINT ? mintY : mintX;
+    const [prefRow] = await db.select({ prefs: schema.users.prefs }).from(schema.users).where(eq(schema.users.id, j.userId));
+    const allowTransferTax = Boolean((prefRow?.prefs as { allowTransferTax?: boolean } | null)?.allowTransferTax);
+    const tokenRisk = await mintRisk(reader.connection, tokenMint).catch((err) => {
+      throw new Error(`token kontrolü yapılamadı (${(err as Error).message}); açılmadı`);
+    });
+    const blockers = mintBlockers(tokenRisk, { allowTransferTax });
+    if (blockers.length) throw new Error(`token riskli, açılmadı: ${blockers.join("; ")}`);
+    const warn = mintWarnings(tokenRisk).concat(tokenRisk.transferFeeBps > 0 ? [`transfer vergisi %${(tokenRisk.transferFeeBps / 100).toFixed(2)} (izin verdin)`] : []);
+    const warnText = warn.length ? ` ⚠️ ${warn.join("; ")}.` : "";
+
     const base = {
       userId: j.userId,
       protocol: j.protocol,
@@ -145,7 +161,7 @@ export function startManualOpen(p: {
     if (dryRun) {
       const [pos] = await db.insert(schema.positions).values({ ...base, state: "ACTIVE", dryRun: true }).returning({ id: schema.positions.id });
       await db.insert(schema.txs).values({ userId: j.userId, positionId: pos!.id, idempotencyKey: key, kind: "open", status: "planned", reason: `manual_${j.origin}`, dryRun: true, solDelta: -lamports, plan: { ...j } as never });
-      await notify(j.userId, `[DENEME] ${label}: ${(Number(lamports) / 1e9).toFixed(4)} SOL ile ${j.pool.slice(0, 6)}… açardım: ${where}; ${fees}.`);
+      await notify(j.userId, `[DENEME] ${label}: ${(Number(lamports) / 1e9).toFixed(4)} SOL ile ${j.pool.slice(0, 6)}… açardım: ${where}; ${fees}.${warnText}`);
       return { planned: true, positionId: pos!.id };
     }
 
@@ -200,7 +216,7 @@ export function startManualOpen(p: {
       .values({ ...base, state: "ACTIVE", dryRun: false, ourPosition: position, agentWalletId: l.agentWalletId })
       .returning({ id: schema.positions.id });
     await db.update(schema.txs).set({ status: "confirmed", positionId: pos!.id }).where(eq(schema.txs.id, t.id));
-    await notify(j.userId, `[CANLI] ${label}: ${(Number(lamports) / 1e9).toFixed(4)} SOL ile pozisyon açıldı (${j.pool.slice(0, 6)}…, ${where}; ${fees}). ${sigs.length} işlem.`);
+    await notify(j.userId, `[CANLI] ${label}: ${(Number(lamports) / 1e9).toFixed(4)} SOL ile pozisyon açıldı (${j.pool.slice(0, 6)}…, ${where}; ${fees}). ${sigs.length} işlem.${warnText}`);
     return { opened: true, positionId: pos!.id, position };
   }
 
