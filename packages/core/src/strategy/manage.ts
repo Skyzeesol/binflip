@@ -16,6 +16,52 @@ export interface ExitRules {
   stopLossBps: number | null;
   /** Close when value falls this far below its peak (bps), once the peak is above entry. null = off. */
   trailingStopBps: number | null;
+  /**
+   * Stop after bounce: with this set, reaching the stop loss only ARMS the stop; the position closes when PnL
+   * climbs this many points (bps) off the lowest PnL seen since ("wait for a reaction"). null = plain stop loss.
+   */
+  slBounceBps?: number | null;
+  /** Hard stop: close at once when PnL ≤ −this (bps), bounce or not. Must be at least as deep as the stop loss. */
+  hardStopBps?: number | null;
+  /** Close when the price has stayed above the range (all SOL, earning nothing) this many minutes. null = off. */
+  oorAboveMinutes?: number | null;
+}
+
+/**
+ * Exit memory between reads (positions.exit_state). Advanced once per manager read by `advanceExitState`.
+ * - armedLowBps: the stop-after-bounce is armed and this is the lowest PnL confirmed since (null = not armed).
+ * - lastPnlBps: PnL on the previous read (lows and arming need two reads: one bad read never moves them).
+ * - oorAboveSince: ms since when the price has been above the range (null = not above).
+ */
+export interface ExitState {
+  armedLowBps: number | null;
+  lastPnlBps: number | null;
+  oorAboveSince: number | null;
+}
+
+export const EMPTY_EXIT_STATE: ExitState = { armedLowBps: null, lastPnlBps: null, oorAboveSince: null };
+
+export function exitStateFrom(v: unknown): ExitState {
+  const o = (v ?? {}) as Record<string, unknown>;
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  return { armedLowBps: n(o.armedLowBps), lastPnlBps: n(o.lastPnlBps), oorAboveSince: n(o.oorAboveSince) };
+}
+
+/**
+ * One read's worth of exit memory. Arming and every new low need the condition on two consecutive reads
+ * (the higher of the two counts), so a single glitchy read can neither arm the stop nor drag its low down
+ * (which would make a later "bounce" fire too early).
+ */
+export function advanceExitState(prev: ExitState, read: { pnlBps: number; activeId: number; upperBinId: number; now: number }, rawExits: ExitRules): ExitState {
+  const e = normalizeExits(rawExits);
+  const confirmed = prev.lastPnlBps === null ? null : Math.max(prev.lastPnlBps, read.pnlBps);
+  let armedLowBps = prev.armedLowBps;
+  if (e.stopLossBps === null || e.slBounceBps === null) armedLowBps = null;
+  else if (armedLowBps === null) {
+    if (confirmed !== null && confirmed <= -e.stopLossBps) armedLowBps = confirmed;
+  } else if (confirmed !== null) armedLowBps = Math.min(armedLowBps, confirmed);
+  const above = read.activeId > read.upperBinId;
+  return { armedLowBps, lastPnlBps: read.pnlBps, oorAboveSince: above ? (prev.oorAboveSince ?? read.now) : null };
 }
 
 export interface FlipParams {
@@ -27,9 +73,16 @@ export interface FlipParams {
   askShape: Shape;
   /** Precision Hybrid / RL: bins the price may move before reshaping (1–51, default 12). */
   reshapeBins: number;
+  /**
+   * Smallest flip worth its transaction fees (lamports of value moved). Below it the flip waits: the reference
+   * stays put, so as the price keeps falling more bins turn to token and the flip grows past it. Default 0.02 SOL.
+   */
+  minFlipLamports: number;
 }
 
-export const DEFAULT_FLIP: FlipParams = { thresholdBps: 1000, askBins: null, askShape: "bid_ask", reshapeBins: DEFAULT_RESHAPE_BINS };
+export const DEFAULT_MIN_FLIP_LAMPORTS = 20_000_000;
+
+export const DEFAULT_FLIP: FlipParams = { thresholdBps: 1000, askBins: null, askShape: "bid_ask", reshapeBins: DEFAULT_RESHAPE_BINS, minFlipLamports: DEFAULT_MIN_FLIP_LAMPORTS };
 
 /** Read flip params from copy_settings.management_params, falling back to defaults. */
 export function flipParamsFrom(p: Record<string, unknown> | null | undefined): FlipParams {
@@ -40,6 +93,7 @@ export function flipParamsFrom(p: Record<string, unknown> | null | undefined): F
     askBins: n(p?.askBins) ?? DEFAULT_FLIP.askBins,
     askShape: shape === "spot" || shape === "curve" || shape === "bid_ask" ? shape : DEFAULT_FLIP.askShape,
     reshapeBins: reshapeBinsFrom(p),
+    minFlipLamports: Math.max(0, n(p?.minFlipLamports) ?? DEFAULT_MIN_FLIP_LAMPORTS),
   };
 }
 
@@ -58,13 +112,19 @@ export interface ManagedPosition {
   lastFlipActiveId: number | null;
   lowerBinId: number;
   upperBinId: number;
+  /** Exit memory (stop after bounce, out-of-range timer), already advanced with this read. */
+  exit?: ExitState;
+  /** Clock for the out-of-range timer (ms). Defaults to Date.now(). */
+  now?: number;
 }
+
+export type CloseReason = "take_profit" | "stop_loss" | "stop_loss_bounce" | "hard_stop" | "trailing_stop" | "out_of_range_above";
 
 export type Decision =
   | { do: "hold"; pnlBps: number; valueY: number }
   /** Precision Hybrid: redistribute as 50% spot + 50% bid-ask around `activeId` (range unchanged). */
   | { do: "reshape"; activeId: number; movedBins: number; pnlBps: number; valueY: number }
-  | { do: "close"; reason: "take_profit" | "stop_loss" | "trailing_stop"; pnlBps: number; valueY: number }
+  | { do: "close"; reason: CloseReason; pnlBps: number; valueY: number }
   | {
       do: "flip";
       /**
@@ -105,8 +165,15 @@ export function exitBps(v: number | null | undefined): number | null {
 
 export const NO_EXITS: ExitRules = { takeProfitBps: null, stopLossBps: null, trailingStopBps: null };
 
-export function normalizeExits(e: ExitRules): ExitRules {
-  return { takeProfitBps: exitBps(e.takeProfitBps), stopLossBps: exitBps(e.stopLossBps), trailingStopBps: exitBps(e.trailingStopBps) };
+export function normalizeExits(e: ExitRules): Required<ExitRules> {
+  return {
+    takeProfitBps: exitBps(e.takeProfitBps),
+    stopLossBps: exitBps(e.stopLossBps),
+    trailingStopBps: exitBps(e.trailingStopBps),
+    slBounceBps: exitBps(e.slBounceBps),
+    hardStopBps: exitBps(e.hardStopBps),
+    oorAboveMinutes: exitBps(e.oorAboveMinutes),
+  };
 }
 
 export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitRules, flip: FlipParams = DEFAULT_FLIP): Decision {
@@ -117,10 +184,22 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
   if (!(valueInY(s.bins, s.activeId, s.binStep) > 0) || !(s.depositedY > 0)) return { do: "hold", pnlBps: pnl, valueY };
 
   if (exits.takeProfitBps !== null && pnl >= exits.takeProfitBps) return { do: "close", reason: "take_profit", pnlBps: pnl, valueY };
-  if (exits.stopLossBps !== null && pnl <= -exits.stopLossBps) return { do: "close", reason: "stop_loss", pnlBps: pnl, valueY };
+  if (exits.hardStopBps !== null && pnl <= -exits.hardStopBps) return { do: "close", reason: "hard_stop", pnlBps: pnl, valueY };
+  if (exits.stopLossBps !== null) {
+    if (exits.slBounceBps === null) {
+      if (pnl <= -exits.stopLossBps) return { do: "close", reason: "stop_loss", pnlBps: pnl, valueY };
+    } else {
+      // Stop after bounce: armed at the stop line, fires once PnL is `slBounceBps` above the lowest point since.
+      const low = s.exit?.armedLowBps ?? null;
+      if (low !== null && pnl >= low + exits.slBounceBps) return { do: "close", reason: "stop_loss_bounce", pnlBps: pnl, valueY };
+    }
+  }
   if (exits.trailingStopBps !== null && s.peakY > s.depositedY) {
     const fromPeak = Math.round((valueY / s.peakY - 1) * 10_000);
     if (fromPeak <= -exits.trailingStopBps) return { do: "close", reason: "trailing_stop", pnlBps: pnl, valueY };
+  }
+  if (exits.oorAboveMinutes !== null && s.activeId > s.upperBinId && s.exit?.oorAboveSince != null) {
+    if ((s.now ?? Date.now()) - s.exit.oorAboveSince >= exits.oorAboveMinutes * 60_000) return { do: "close", reason: "out_of_range_above", pnlBps: pnl, valueY };
   }
 
   if (mode === "staged_flip") {
@@ -129,7 +208,7 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
     if (ref - s.activeId >= needed) {
       // Token-only bins are the ones the price fell through: strictly above the active bin.
       const tokenBins = s.bins.filter((b) => b.id > s.activeId && b.x > 0 && b.y === 0);
-      if (tokenBins.length) return flipDecision("staged", s, tokenBins, flip, ref, pnl, valueY);
+      if (tokenBins.length && tokenValue(tokenBins, s) >= flip.minFlipLamports) return flipDecision("staged", s, tokenBins, flip, ref, pnl, valueY);
     }
   }
 
@@ -140,7 +219,7 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
     const needed = binsForDrop(flip.thresholdBps, s.binStep);
     if (s.activeId - s.lastFlipActiveId >= needed) {
       const solBins = s.bins.filter((b) => b.id > s.lastFlipActiveId! && b.id < s.activeId && b.y > 0 && b.x === 0);
-      if (solBins.length) {
+      if (solBins.length && solBins.reduce((sum, b) => sum + b.y, 0) >= flip.minFlipLamports) {
         const from = solBins[0]!.id;
         const to = solBins[solBins.length - 1]!.id;
         return {
@@ -162,7 +241,7 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
   if (mode === "bottom_flip" && s.activeId < s.lowerBinId) {
     // Out of range below: everything is token. Withdraw all, re-add above with 0 spread.
     const tokenBins = s.bins.filter((b) => b.x > 0);
-    if (tokenBins.length && totalX(s.bins) > 0) return flipDecision("bottom", s, tokenBins, flip, s.lastFlipActiveId ?? s.entryActiveId, pnl, valueY);
+    if (tokenBins.length && totalX(s.bins) > 0 && tokenValue(tokenBins, s) >= flip.minFlipLamports) return flipDecision("bottom", s, tokenBins, flip, s.lastFlipActiveId ?? s.entryActiveId, pnl, valueY);
   }
 
   if (mode === "precision_hybrid") {
@@ -173,6 +252,11 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
   }
 
   return { do: "hold", pnlBps: pnl, valueY };
+}
+
+/** Token in these bins valued at the current price (lamports): what a down flip would move. */
+function tokenValue(bins: Bin[], s: ManagedPosition): number {
+  return bins.reduce((sum, b) => sum + b.x, 0) * Math.pow(1 + s.binStep / 10_000, s.activeId);
 }
 
 function flipDecision(kind: "staged" | "bottom", s: ManagedPosition, tokenBins: Bin[], flip: FlipParams, ref: number, pnl: number, valueY: number): Decision {
@@ -212,4 +296,47 @@ export function applyFlip(s: ManagedPosition, d: Extract<Decision, { do: "flip" 
     lowerBinId: Math.min(...bins.map((b) => b.id)),
     upperBinId: Math.max(...bins.map((b) => b.id)),
   };
+}
+
+/** Exit-rule columns as stored on positions / copy_settings / manual_settings. */
+export interface ExitRuleColumns {
+  takeProfitBps: number | null;
+  stopLossBps: number | null;
+  trailingStopBps: number | null;
+  slBounceBps?: number | null;
+  hardStopBps?: number | null;
+  oorAboveMinutes?: number | null;
+}
+
+/** The rules from a row (positions, copy_settings, manual_settings), all of them. null row = no exits. */
+export function exitRulesOf(r: ExitRuleColumns | null | undefined): ExitRules {
+  if (!r) return NO_EXITS;
+  return {
+    takeProfitBps: r.takeProfitBps,
+    stopLossBps: r.stopLossBps,
+    trailingStopBps: r.trailingStopBps,
+    slBounceBps: r.slBounceBps ?? null,
+    hardStopBps: r.hardStopBps ?? null,
+    oorAboveMinutes: r.oorAboveMinutes ?? null,
+  };
+}
+
+/** The same rules as columns to snapshot onto a position (0 / negative stored as NULL = off). */
+export function exitColumns(e: ExitRules) {
+  const n = normalizeExits(e);
+  return { takeProfitBps: n.takeProfitBps, stopLossBps: n.stopLossBps, trailingStopBps: n.trailingStopBps, slBounceBps: n.slBounceBps, hardStopBps: n.hardStopBps, oorAboveMinutes: n.oorAboveMinutes };
+}
+
+/** Close reasons in notifications (Turkish, fixed terms in English). */
+export function closeReasonTr(r: string): string {
+  return (
+    {
+      take_profit: "TP",
+      stop_loss: "SL",
+      stop_loss_bounce: "SL (dipten tepkide)",
+      hard_stop: "hard stop",
+      trailing_stop: "trailing stop",
+      out_of_range_above: "aralığın üstünde süre dolması",
+    } as Record<string, string>
+  )[r] ?? r;
 }

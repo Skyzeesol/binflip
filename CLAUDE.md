@@ -623,3 +623,15 @@ Kullanıcı: "TP 0 yaptığım için açılan pozlar anında kapanıyormuş; dü
 - **"closed_externally":** cüzdan listesinde görünmeyen pozisyon artık sadece kendi hesabı zincirde gerçekten yoksa ve 5 dakikadan eskiyse kapalı sayılır.
 - **Boş kopya kapatma:** fonlanmış (`deposited_sol > 0` / `funded_at`) pozisyon asla "boş" diye kapatılmaz.
 - Testler: TP/SL 0 kapalı, boş okuma −%100 değil, PnL tabanı (ölçülmüş / bilinmiyor / defter tazeliği). Migration yerelde örnek satırlarla doğrulandı.
+
+## 39. Met Flipper'den alınan çıkış ve maliyet korumaları (14 Aralık 2026)
+
+Kullanıcı Met Flipper'i (metflipper.xyz) inceletti, önerilen 1. grubu istedi. Hepsi varsayılan **kapalı** (en küçük flip ve compound maliyet tabanı hariç).
+- **Stop after bounce** (`sl_bounce_bps`): doluysa SL dipte hemen satmaz. PnL SL'ye inince kurulur, en dibi izler, dipten bu kadar puan toparlanınca kapatır (`stop_loss_bounce`). Boşsa SL eskisi gibi hemen kapatır. Kurulma ve her yeni dip **iki ardışık okumayla** (ikisinin yükseği sayılır): tek bozuk okuma ne kurar ne dibi aşağı çeker.
+- **Hard stop** (`hard_stop_bps`): bu zararda beklemeden kapanış (`hard_stop`). SL'den derin (ya da eşit) olmalı (API reddeder).
+- **Out of range above** (`oor_above_minutes`): fiyat aralığın üstünde (hepsi SOL) N dk kalırsa kapanış (`out_of_range_above`); fiyat dönünce sayaç sıfırlanır. Fiyatın altından açılıp düşüş bekleyen pozisyonlar başta zaten aralığın üstündedir. DAMM V2'de yok.
+- Hafıza: `positions.exit_state` (core `ExitState`: `armedLowBps`, `lastPnlBps`, `oorAboveSince`), manager her güvenilir okumada `advanceExitState` ile ilerletir (bekleme süresinde ve PnL tabanı bilinmezken ilerlemez). Executor son kontrolde aynı hafızayı kullanır, yazmaz. Üç kolon copy_settings / manual_settings / positions'ta (migration 0019); kopyaya açılışta yazılır (LP Agent TP/SL gibi).
+- **En küçük flip** (`FlipParams.minFlipLamports`, varsayılan 0,02 SOL, `management_params.minFlipLamports` ile değişir): taşınacak değer altındaysa flip beklenir; referans yerinde kalır, fiyat düştükçe flip büyür.
+- **Compound maliyet tabanı:** fee'ler, taşıma maliyetinin 10 katından azsa compound yok. Maliyet = 70 bin'lik parça başına 3 işlem × (5000 + öncelik ücreti × 400k CU). 0,02 SOL tabanıyla şu an sadece çok geniş pozisyonlarda ve düşük `COMPOUND_MIN_LAMPORTS` ile fark eder.
+- Arayüz: Copy diyaloğu (Exit Rules), pozisyon TP/SL penceresi (kurulu SL'nin dibi ve aralık üstü saati görünür), Ayarlar → kendi pozisyonlarım, havuz paneli. Telegram `/pozlar` kuralları ve kurulu SL'yi gösterir. CLI: `--bounce 3 --hard-stop 30 --oor-above 60`.
+- Met Flipper'in "150 binden geniş pozisyonda compound yok" kuralı alınmadı: onların compound'u tek `rebalance_liquidity`, bizimki parçalı; maliyet tabanı aynı işi görüyor.

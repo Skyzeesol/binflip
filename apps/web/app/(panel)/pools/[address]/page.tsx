@@ -154,6 +154,9 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
   const [tp, setTp] = useState("");
   const [sl, setSl] = useState("");
   const [tr, setTr] = useState("");
+  const [bounce, setBounce] = useState("");
+  const [hard, setHard] = useState("");
+  const [oor, setOor] = useState("");
   const [est, setEst] = useState<Estimate | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -215,6 +218,9 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         takeProfitPct: num(tp),
         stopLossPct: num(sl),
         trailingPct: num(tr),
+        slBouncePct: num(bounce),
+        hardStopPct: num(hard),
+        oorAboveMinutes: num(oor),
       });
       setMsg({ ok: true, text: r.mode === "live" ? "Pozisyon açma kuyruğa alındı. Açılınca Telegram'a bildirim gelir." : "Deneme modu: pozisyon kaydedildi ve simüle edilecek (zincire işlem gitmez)." });
       setTimeout(p.onOpened, 2500);
@@ -295,6 +301,11 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         <label className="field small">TP %<input type="number" placeholder="—" value={tp} onChange={(e) => setTp(e.target.value)} /></label>
         <label className="field small">SL %<input type="number" placeholder="—" value={sl} onChange={(e) => setSl(e.target.value)} /></label>
         <label className="field small">Trailing %<input type="number" placeholder="—" value={tr} onChange={(e) => setTr(e.target.value)} /></label>
+      </div>
+      <div className="row3">
+        <label className="field small" title="SL'ye inince hemen satma; PnL dipten bu kadar puan toparlanınca kapat">Bounce (puan)<input type="number" placeholder="—" value={bounce} onChange={(e) => setBounce(e.target.value)} /></label>
+        <label className="field small" title="Beklemeden kapanış zararı; SL'den derin olmalı">Hard stop %<input type="number" placeholder="—" value={hard} onChange={(e) => setHard(e.target.value)} /></label>
+        <label className="field small" title="Fiyat aralığın üstünde bu kadar dakika kalırsa kapat">OOR above dk<input type="number" placeholder="—" value={oor} onChange={(e) => setOor(e.target.value)} /></label>
       </div>
 
       <div className="cost">

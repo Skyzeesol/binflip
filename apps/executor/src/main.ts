@@ -34,6 +34,9 @@ import {
   type NotificationJob,
   type Plan,
   type Strategy,
+  exitColumns,
+  exitRulesOf as coreExitRulesOf,
+  type ExitRuleColumns,
 } from "@binflip/core";
 import { createDb, schema, type Db } from "@binflip/db";
 import { startSwapBack } from "./swapback.js";
@@ -671,7 +674,7 @@ async function applyToPositions(
   txId: string,
   ourPosition: string | null,
   agentWalletId?: string,
-  exitRules?: { takeProfitBps: number | null; stopLossBps: number | null; trailingStopBps: number | null },
+  exitRules?: ReturnType<typeof exitColumns>,
 ) {
   const now = new Date();
   if (plan.do === "open") {
@@ -820,8 +823,9 @@ function describe(label: string, a: LeaderAction, plan: Plan, dryRun: boolean): 
   }
 }
 
-function exitRulesOf(cs: { takeProfitBps: number | null; stopLossBps: number | null; trailingStopBps: number | null }) {
-  return { takeProfitBps: cs.takeProfitBps, stopLossBps: cs.stopLossBps, trailingStopBps: cs.trailingStopBps };
+/** Every exit rule of the leader's settings, snapshotted onto the copy at open (LP Agent). */
+function exitRulesOf(cs: ExitRuleColumns) {
+  return exitColumns(coreExitRulesOf(cs));
 }
 
 

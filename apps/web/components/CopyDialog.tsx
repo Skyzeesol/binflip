@@ -8,7 +8,7 @@ import type { CopySettings, Leader, ManagementMode, Strategy } from "@/lib/types
 /** LP Agent's defaults for a new copy, plus ours for step 6. */
 export const DEFAULT_SETTINGS: CopySettings = {
   sizing: { mode: "percent_of_leader", percent: 100, fixedSol: null, maxPerTxSol: null, maxPerPositionSol: null },
-  exit: { withLeader: true, followExitsWhilePaused: false, takeProfitPct: 10, stopLossPct: 10, trailingStopPct: null, currency: "sol" },
+  exit: { withLeader: true, followExitsWhilePaused: false, takeProfitPct: 10, stopLossPct: 10, trailingStopPct: null, slBouncePct: null, hardStopPct: null, oorAboveMinutes: null, currency: "sol" },
   copy: { dlmmStrategies: ["spot", "curve", "bid_ask", "custom"], dammV2: true },
   protection: { memeProtection: true, smartTokenRetention: false, strHoldSeconds: 60, strSellOnDropPct: 5, strSellOnLeaderSell: true, minTokenAgeHours: null, minMarketCapUsd: null },
   management: { mode: "staged_flip", flipThresholdPct: 10, reshapeBins: 12, compoundMinutes: null, convertFeesToSol: false },
@@ -56,7 +56,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
     s.sizing.mode === "fixed_sol"
       ? `${s.sizing.fixedSol ?? "?"} SOL sabit`
       : `%${s.sizing.percent ?? "—"}${s.sizing.maxPerTxSol ? `, işlem başı en fazla ${s.sizing.maxPerTxSol} SOL` : ", üst sınır yok"}`;
-  const exitSum = [s.exit.takeProfitPct ? `TP %${s.exit.takeProfitPct}` : null, s.exit.stopLossPct ? `SL %${s.exit.stopLossPct}` : null, s.exit.trailingStopPct ? `trailing %${s.exit.trailingStopPct}` : null]
+  const exitSum = [s.exit.takeProfitPct ? `TP %${s.exit.takeProfitPct}` : null, s.exit.stopLossPct ? `SL %${s.exit.stopLossPct}` : null, s.exit.trailingStopPct ? `trailing %${s.exit.trailingStopPct}` : null, s.exit.slBouncePct ? `dipten +${s.exit.slBouncePct} puan` : null, s.exit.hardStopPct ? `hard stop %${s.exit.hardStopPct}` : null, s.exit.oorAboveMinutes ? `aralık üstü ${s.exit.oorAboveMinutes} dk` : null]
     .filter(Boolean)
     .join(" · ") || "Sadece liderle çık";
   const copySum = `DLMM: ${s.copy.dlmmStrategies.length === 4 ? "hepsi" : s.copy.dlmmStrategies.join(", ") || "hiçbiri"}${s.copy.dammV2 ? " · DAMM V2" : ""}`;
@@ -145,6 +145,11 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
                   <label className="field">Stop loss (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.stopLossPct)} onChange={(e) => set("exit", { stopLossPct: num(e.target.value) })} /><span className="hint">0 ya da boş = kapalı. %15 civarı yaygın bir başlangıç. Çok sıkı tutmak her dalgalanmada çıkış ücreti ödetir. TP/SL açılışta kopyaya yazılır; sonradan değiştirmek açık kopyaları etkilemez.</span></label>
                 </div>
                 <label className="field">Trailing stop (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.trailingStopPct)} onChange={(e) => set("exit", { trailingStopPct: num(e.target.value) })} /><span className="hint">Pozisyon bir kez kâra geçtikten sonra, zirvesinden bu kadar düşerse kapanır.</span></label>
+                <div className="row">
+                  <label className="field">Stop after bounce (puan)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.slBouncePct)} onChange={(e) => set("exit", { slBouncePct: num(e.target.value) })} /><span className="hint">Doluysa SL dipte hemen satmaz: zarar SL'ye inince kurulur, en dibi izler ve PnL dipten bu kadar puan toparlanınca kapatır. Boş = SL'de hemen kapanır.</span></label>
+                  <label className="field">Hard stop (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.hardStopPct)} onChange={(e) => set("exit", { hardStopPct: num(e.target.value) })} /><span className="hint">Tepki beklenmeden bu zararda hemen kapanır. SL'den derin (ya da eşit) olmalı, ör. SL %10 → hard stop %30.</span></label>
+                </div>
+                <label className="field">Out of range above (dk)<input type="number" min={0} step="1" placeholder="kapalı" value={str(s.exit.oorAboveMinutes)} onChange={(e) => set("exit", { oorAboveMinutes: num(e.target.value) })} /><span className="hint">Fiyat aralığın üstünde (pozisyon tamamen SOL, fee kazanmıyor) bu kadar dakika kalırsa kapanır. Fiyat aralığa dönerse sayaç sıfırlanır. Fiyatın altından açılıp düşüş bekleyen pozisyonlar başta zaten aralığın üstündedir; bunu bilerek ayarla.</span></label>
               </div>
             )}
 

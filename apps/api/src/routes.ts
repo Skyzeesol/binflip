@@ -5,7 +5,7 @@ import { Queue } from "bullmq";
 import { DEFAULT_RESHAPE_BINS, QUEUES, reshapeBinsFrom, verifyPassword, type Config, type NotificationJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 import { LoginGuard, NonceStore, SESSION_TTL_MS, allowedOrigin, loginMessage, signSession, verifySession, verifySignature } from "./auth.js";
-import { CopySettingsDto, fromRow, toRow } from "./settings.js";
+import { CopySettingsDto, fromRow, hardStopDeepEnough, toRow } from "./settings.js";
 import { Insights } from "./insights.js";
 import { registerPortfolio } from "./portfolio.js";
 import { registerWallets } from "./wallets.js";
@@ -466,6 +466,9 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
       takeProfitPct: m?.takeProfitBps != null ? m.takeProfitBps / 100 : null,
       stopLossPct: m?.stopLossBps != null ? m.stopLossBps / 100 : null,
       trailingStopPct: m?.trailingStopBps != null ? m.trailingStopBps / 100 : null,
+      slBouncePct: m?.slBounceBps != null ? m.slBounceBps / 100 : null,
+      hardStopPct: m?.hardStopBps != null ? m.hardStopBps / 100 : null,
+      oorAboveMinutes: m?.oorAboveMinutes ?? null,
       compoundMinutes: m?.compoundIntervalMinutes ?? null,
     };
   });
@@ -480,8 +483,12 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
         takeProfitPct: z.number().min(0).nullable(),
         stopLossPct: z.number().min(0).nullable(),
         trailingStopPct: z.number().min(0).nullable(),
+        slBouncePct: z.number().min(0).max(100).nullable().default(null),
+        hardStopPct: z.number().min(0).max(100).nullable().default(null),
+        oorAboveMinutes: z.number().int().min(0).max(7 * 24 * 60).nullable().default(null),
         compoundMinutes: z.number().int().min(5).nullable(),
       })
+      .refine(hardStopDeepEnough, { message: "Hard stop, stop loss'tan daha derin (ya da eşit) olmalı", path: ["hardStopPct"] })
       .parse(req.body);
     // TP / SL / trailing: 0 = off.
     const bps = (v: number | null) => (v === null || v <= 0 ? null : Math.round(v * 100));
@@ -493,6 +500,9 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
       takeProfitBps: bps(d.takeProfitPct),
       stopLossBps: bps(d.stopLossPct),
       trailingStopBps: bps(d.trailingStopPct),
+      slBounceBps: bps(d.slBouncePct),
+      hardStopBps: bps(d.hardStopPct),
+      oorAboveMinutes: d.oorAboveMinutes && d.oorAboveMinutes > 0 ? d.oorAboveMinutes : null,
       compoundIntervalMinutes: d.compoundMinutes,
     };
     await db.insert(schema.manualSettings).values(v).onConflictDoUpdate({ target: schema.manualSettings.userId, set: v });

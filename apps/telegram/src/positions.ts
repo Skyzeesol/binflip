@@ -200,7 +200,15 @@ export class PositionsRemote {
 
   private exitsText(p: Pos) {
     const f = (bps: number | null) => (bps === null ? "kapalı" : `%${bps / 100}`);
-    return `TP ${f(p.takeProfitBps)} · SL ${f(p.stopLossBps)}${p.trailingStopBps ? ` · trailing %${p.trailingStopBps / 100}` : ""}`;
+    const st = (p.exitState ?? {}) as { armedLowBps?: number | null };
+    return (
+      `TP ${f(p.takeProfitBps)} · SL ${f(p.stopLossBps)}` +
+      (p.slBounceBps ? ` (dipten +${p.slBounceBps / 100} puan)` : "") +
+      (p.hardStopBps ? ` · hard stop %${p.hardStopBps / 100}` : "") +
+      (p.trailingStopBps ? ` · trailing %${p.trailingStopBps / 100}` : "") +
+      (p.oorAboveMinutes ? ` · aralık üstü ${p.oorAboveMinutes} dk` : "") +
+      (typeof st.armedLowBps === "number" ? `\n⚠️ SL kuruldu, en dip %${(st.armedLowBps / 100).toFixed(2)}; tepki bekleniyor` : "")
+    );
   }
 
   private async get(id: string): Promise<Pos | null> {

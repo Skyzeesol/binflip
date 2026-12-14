@@ -128,6 +128,9 @@ export function startManualOpen(p: {
       takeProfitBps: exitBps(j.takeProfitBps),
       stopLossBps: exitBps(j.stopLossBps),
       trailingStopBps: exitBps(j.trailingStopBps),
+      slBounceBps: exitBps(j.slBounceBps),
+      hardStopBps: exitBps(j.hardStopBps),
+      oorAboveMinutes: exitBps(j.oorAboveMinutes),
       exitRulesSaved: true,
     } as const;
     const where = j.protocol === "dlmm" ? `bin ${lower}..${upper} (${j.lowerPct}%..${j.upperPct}%), ${j.strategy}` : "DAMM V2";

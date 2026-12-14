@@ -134,6 +134,13 @@
       "when": 1796230703545,
       "tag": "0018_exit_zero_off",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797289692397,
+      "tag": "0019_exit_bounce_hard_oor",
+      "breakpoints": true
     }
   ]
 }

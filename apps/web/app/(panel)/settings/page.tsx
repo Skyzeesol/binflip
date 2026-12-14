@@ -14,6 +14,9 @@ interface Manual {
   takeProfitPct: number | null;
   stopLossPct: number | null;
   trailingStopPct: number | null;
+  slBouncePct?: number | null;
+  hardStopPct?: number | null;
+  oorAboveMinutes?: number | null;
   compoundMinutes: number | null;
 }
 
@@ -171,6 +174,9 @@ export default function SettingsPage() {
               <label className="field">Take profit (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.takeProfitPct)} onChange={(e) => m("takeProfitPct", num(e.target.value))} /><span className="hint">0 ya da boş = kapalı.</span></label>
               <label className="field">Stop loss (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.stopLossPct)} onChange={(e) => m("stopLossPct", num(e.target.value))} /></label>
               <label className="field">Trailing stop (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.trailingStopPct)} onChange={(e) => m("trailingStopPct", num(e.target.value))} /></label>
+              <label className="field">Stop after bounce (puan)<input type="number" min={0} placeholder="kapalı" value={str(manual.slBouncePct ?? null)} onChange={(e) => m("slBouncePct", num(e.target.value))} /><span className="hint">SL'de hemen satma; dipten bu kadar toparlanınca kapat.</span></label>
+              <label className="field">Hard stop (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.hardStopPct ?? null)} onChange={(e) => m("hardStopPct", num(e.target.value))} /><span className="hint">Beklemeden kapanış; SL'den derin.</span></label>
+              <label className="field">Out of range above (dk)<input type="number" min={0} placeholder="kapalı" value={str(manual.oorAboveMinutes ?? null)} onChange={(e) => m("oorAboveMinutes", num(e.target.value))} /></label>
               <label className="field">Auto-compound (min)<input type="number" min={5} placeholder="kapalı" value={str(manual.compoundMinutes)} onChange={(e) => m("compoundMinutes", num(e.target.value))} /></label>
             </div>
             <div><button className="btn btn-primary" onClick={saveManual}>Save</button></div>

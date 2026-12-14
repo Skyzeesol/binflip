@@ -10,6 +10,13 @@ const pct = z.number().min(0).max(100_000);
 const sol = z.number().min(0).max(100_000);
 const opt = <T extends z.ZodTypeAny>(t: T) => t.nullable().optional();
 
+/** Met Flipper rule: a hard stop shallower than the stop loss would fire before the bounce stop could. */
+export function hardStopDeepEnough(e: { stopLossPct?: number | null; hardStopPct?: number | null }) {
+  const sl = e.stopLossPct ?? 0;
+  const hard = e.hardStopPct ?? 0;
+  return !(sl > 0 && hard > 0 && hard < sl);
+}
+
 export const CopySettingsDto = z.object({
   label: z.string().min(1).max(60).optional(),
   // 1. Boyut
@@ -31,9 +38,16 @@ export const CopySettingsDto = z.object({
       takeProfitPct: opt(pct),
       stopLossPct: opt(pct),
       trailingStopPct: opt(pct),
+      /** Stop after bounce: points PnL must climb off its low once the stop loss is reached. 0/empty = plain SL. */
+      slBouncePct: opt(pct.max(100)),
+      /** Hard stop: closes at once at this loss, bounce or not. Must be at least as deep as the stop loss. */
+      hardStopPct: opt(pct.max(100)),
+      /** Close after this many minutes with the price above the range. */
+      oorAboveMinutes: opt(z.number().int().min(0).max(7 * 24 * 60)),
       currency: z.enum(["sol", "usd"]),
     })
     .partial()
+    .refine(hardStopDeepEnough, { message: "Hard stop, stop loss'tan daha derin (ya da eşit) olmalı", path: ["hardStopPct"] })
     .optional(),
   // 3. Ne kopyalanacak
   copy: z
@@ -77,7 +91,7 @@ const LAMPORTS = 1_000_000_000;
 const toBps = (v: number | null | undefined) => (v === null || v === undefined ? null : Math.round(v * 100));
 /** TP / SL / trailing: 0 means off, never "close at 0%". */
 const exitToBps = (v: number | null | undefined) => (v === null || v === undefined || v <= 0 ? null : Math.round(v * 100));
-const fromBps = (v: number | null) => (v === null ? null : v / 100);
+const fromBps = (v: number | null | undefined) => (v === null || v === undefined ? null : v / 100);
 const toLamports = (v: number | null | undefined) => (v === null || v === undefined ? null : BigInt(Math.round(v * LAMPORTS)));
 const fromLamports = (v: bigint | null) => (v === null ? null : Number(v) / LAMPORTS);
 const has = (o: object | undefined, k: string) => !!o && Object.prototype.hasOwnProperty.call(o, k);
@@ -99,6 +113,9 @@ export function toRow(d: CopySettingsDto, currentParams: Record<string, unknown>
     if (has(e, "takeProfitPct")) p.takeProfitBps = exitToBps(e.takeProfitPct);
     if (has(e, "stopLossPct")) p.stopLossBps = exitToBps(e.stopLossPct);
     if (has(e, "trailingStopPct")) p.trailingStopBps = exitToBps(e.trailingStopPct);
+    if (has(e, "slBouncePct")) p.slBounceBps = exitToBps(e.slBouncePct);
+    if (has(e, "hardStopPct")) p.hardStopBps = exitToBps(e.hardStopPct);
+    if (has(e, "oorAboveMinutes")) p.oorAboveMinutes = e.oorAboveMinutes && e.oorAboveMinutes > 0 ? e.oorAboveMinutes : null;
     if (e.currency) p.exitCurrency = e.currency;
   }
   const c = d.copy;
@@ -148,6 +165,9 @@ export function fromRow(r: Row) {
       takeProfitPct: fromBps(r.takeProfitBps),
       stopLossPct: fromBps(r.stopLossBps),
       trailingStopPct: fromBps(r.trailingStopBps),
+      slBouncePct: fromBps(r.slBounceBps),
+      hardStopPct: fromBps(r.hardStopBps),
+      oorAboveMinutes: r.oorAboveMinutes ?? null,
       currency: r.exitCurrency,
     },
     copy: { dlmmStrategies: r.copyDlmmStrategies, dammV2: r.copyDammV2 },

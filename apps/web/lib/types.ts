@@ -3,7 +3,7 @@ export type ManagementMode = "mirror" | "staged_flip" | "bottom_flip" | "precisi
 
 export interface CopySettings {
   sizing: { mode: "percent_of_leader" | "fixed_sol"; percent: number | null; fixedSol: number | null; maxPerTxSol: number | null; maxPerPositionSol: number | null };
-  exit: { withLeader: boolean; followExitsWhilePaused: boolean; takeProfitPct: number | null; stopLossPct: number | null; trailingStopPct: number | null; currency: "sol" | "usd" };
+  exit: { withLeader: boolean; followExitsWhilePaused: boolean; takeProfitPct: number | null; stopLossPct: number | null; trailingStopPct: number | null; slBouncePct?: number | null; hardStopPct?: number | null; oorAboveMinutes?: number | null; currency: "sol" | "usd" };
   copy: { dlmmStrategies: Strategy[]; dammV2: boolean };
   protection: {
     memeProtection: boolean;
@@ -129,7 +129,18 @@ export interface PfPosition {
   dpr: number | null;
   range: { lowerPct: number; upperPct: number; inRange: boolean; bins: number } | null;
   bins: { lower: number | null; upper: number | null; active: number | null; binStep: number | null };
-  exits: { takeProfitPct: number | null; stopLossPct: number | null; trailingPct: number | null };
+  exits: {
+    takeProfitPct: number | null;
+    stopLossPct: number | null;
+    trailingPct: number | null;
+    slBouncePct?: number | null;
+    hardStopPct?: number | null;
+    oorAboveMinutes?: number | null;
+    /** Stop after bounce is armed: lowest PnL % since; null = not armed. */
+    slArmedLowPct?: number | null;
+    /** Price above the range since (ISO); null = in range or below. */
+    oorAboveSince?: string | null;
+  };
   flips: number | null;
   openedAt: string;
   closedAt: string | null;

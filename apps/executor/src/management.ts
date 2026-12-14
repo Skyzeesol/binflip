@@ -9,6 +9,11 @@ import {
   feesTakenOutLamports,
   readLivePosition,
   NO_EXITS,
+  closeReasonTr,
+  advanceExitState,
+  exitRulesOf,
+  exitStateFrom,
+  pnlBps,
   shouldCompound,
   compoundRanges,
   hybridAdds,
@@ -99,19 +104,21 @@ export function startManagement(p: {
     const resumingFlip = j.kind === "flip" && (progress.stage !== "planned" || !!progress.remove);
 
     // Re-check on chain unless we are resuming a flip whose token is already out.
-    const exits: ExitRules = pos.exitRulesSaved
-      ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps }
-      : { takeProfitBps: cs?.takeProfitBps ?? null, stopLossBps: cs?.stopLossBps ?? null, trailingStopBps: cs?.trailingStopBps ?? null };
+    const exits: ExitRules = pos.exitRulesSaved ? exitRulesOf(pos) : exitRulesOf(cs);
     const own = pos.origin === "panel" || pos.origin === "telegram";
     const flip = flipParamsFrom(own ? (pos.managementParams ?? cs?.managementParams) : cs?.managementParams);
     const activity = await positionActivity(db, pos.id);
-    const { state, activeId, binStep, feeX, feeY, pnlKnown } = await readLivePosition(builder, pos, activity.lastActionAt);
+    const read = await readLivePosition(builder, pos, activity.lastActionAt);
+    const { activeId, binStep, feeX, feeY, pnlKnown } = read;
+    // The manager's exit memory (bounce low, time above range) with this read on top; not saved here.
+    const now = Date.now();
+    const state = { ...read.state, now, exit: advanceExitState(exitStateFrom(pos.exitState), { pnlBps: pnlBps(read.state).pnlBps, activeId, upperBinId: read.state.upperBinId, now }, exits) };
     // Unknown PnL basis (an old withdrawal was never measured) → no TP/SL; decide() itself refuses empty reads.
     const decideNow = () => decide(state, own ? pos.managementMode : (cs?.managementMode ?? pos.managementMode), pnlKnown ? exits : NO_EXITS, flip);
     const d = resumingFlip ? null : decideNow();
     if (j.kind === "compound") {
       // Exits and flips win over compounding; and fees must still be worth it.
-      const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: own ? pos.compoundMinutes : (cs?.compoundIntervalMinutes ?? null), minLamports: BigInt(config.COMPOUND_MIN_LAMPORTS) });
+      const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: own ? pos.compoundMinutes : (cs?.compoundIntervalMinutes ?? null), minLamports: BigInt(config.COMPOUND_MIN_LAMPORTS), widthBins: state.upperBinId - state.lowerBinId + 1, priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS });
       if (d?.do !== "hold" || c.do !== "compound") return { skipped: "stale" };
       return compound(pos, label, key, feeX, feeY, activeId);
     }
@@ -165,7 +172,7 @@ export function startManagement(p: {
         await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool: pos.pool, amount: received.toString(), label });
       }
       const pnl = d && d.do === "close" ? ` (PnL %${(d.pnlBps / 100).toFixed(2)})` : "";
-      await notify(pos.userId, `[CANLI] ${label}: ${j.reason} ile kapatıldı${pnl}${received > 0n ? ", token SOL'e çevrilmek üzere kuyrukta" : ""}`);
+      await notify(pos.userId, `[CANLI] ${label}: ${closeReasonTr(j.reason)} ile kapatıldı${pnl}${received > 0n ? ", token SOL'e çevrilmek üzere kuyrukta" : ""}`);
       return { closed: true };
     }
 
@@ -286,10 +293,11 @@ export function startManagement(p: {
     if (j.kind !== "close" || pos.state !== "ACTIVE" || !pos.ourPosition) return { skipped: "not_applicable" };
     const value = await p.damm.positionValue(pos.pool, pos.ourPosition);
     if (!(value > 0) || pos.withdrawnSol === null) return { skipped: "unreliable_read" };
-    const exits: ExitRules = pos.exitRulesSaved
-      ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps }
-      : { takeProfitBps: null, stopLossBps: null, trailingStopBps: null };
-    const d = decide({ bins: [{ id: 0, x: 0, y: value }], activeId: 0, binStep: 1, depositedY: Number(pos.depositedSol), claimedFeesY: feesTakenOutLamports(pos), peakY: pos.peakValue ? Number(pos.peakValue) * 1e9 : value, entryActiveId: 0, lastFlipActiveId: null, lowerBinId: 0, upperBinId: 0 }, "mirror", exits);
+    const exits: ExitRules = pos.exitRulesSaved ? exitRulesOf(pos) : NO_EXITS;
+    const base = { bins: [{ id: 0, x: 0, y: value }], activeId: 0, binStep: 1, depositedY: Number(pos.depositedSol), claimedFeesY: feesTakenOutLamports(pos), peakY: pos.peakValue ? Number(pos.peakValue) * 1e9 : value, entryActiveId: 0, lastFlipActiveId: null, lowerBinId: 0, upperBinId: 0 };
+    const now = Date.now();
+    const exit = advanceExitState(exitStateFrom(pos.exitState), { pnlBps: pnlBps(base).pnlBps, activeId: 0, upperBinId: 0, now }, exits);
+    const d = decide({ ...base, exit, now }, "mirror", exits);
     if (d.do !== "close") return { skipped: "stale" };
     const [t] = await db.insert(schema.txs).values({ userId: pos.userId, positionId: pos.id, idempotencyKey: key, kind: "close", status: "planned", reason: d.reason, dryRun: false }).onConflictDoNothing().returning();
     if (!t) return { skipped: "duplicate" };
@@ -302,7 +310,7 @@ export function startManagement(p: {
     await db.update(schema.txs).set({ status: "confirmed" }).where(eq(schema.txs.id, t.id));
     await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: d.reason, currentValueSol: String(value / 1e9) }).where(eq(schema.positions.id, pos.id));
     if (received > 0n) await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint, pool: pos.pool, amount: received.toString(), label });
-    await notify(pos.userId, `[CANLI] ${label}: DAMM V2 kopya ${d.reason} ile kapatıldı (PnL %${(d.pnlBps / 100).toFixed(2)})`);
+    await notify(pos.userId, `[CANLI] ${label}: DAMM V2 kopya ${closeReasonTr(d.reason)} ile kapatıldı (PnL %${(d.pnlBps / 100).toFixed(2)})`);
     return { closed: true };
   }
 

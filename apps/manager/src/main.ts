@@ -27,6 +27,11 @@ import {
   type ManagementMode,
   readLivePosition,
   NO_EXITS,
+  closeReasonTr,
+  advanceExitState,
+  exitRulesOf,
+  exitStateFrom,
+  pnlBps,
   shouldCompound,
   DammTxBuilder,
   evaluateFundProtection,
@@ -45,6 +50,8 @@ const TICK_MS = Number(process.env.MANAGER_TICK_MS ?? 30_000);
 const SETTLE_MS = Number(process.env.MANAGER_SETTLE_MS ?? 90_000);
 /** Exit reason seen on the last read, per position (exits need two consecutive reads). */
 const exitSeen = new Map<string, string>();
+/** Priority fee the executor pays (compound cost estimate). */
+const PRIORITY = Number(process.env.PRIORITY_FEE_MICROLAMPORTS ?? 50_000);
 
 /** What we persist in positions.sim_state for dry-run positions. */
 interface SimState {
@@ -177,9 +184,7 @@ async function manageAll(
     const own = pos.origin === "panel" || pos.origin === "telegram";
     const mode = own ? pos.managementMode : (cs?.managementMode ?? pos.managementMode);
     // LP Agent: TP/SL saved on the copy at open win over today's settings.
-    const exits = pos.exitRulesSaved
-      ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps }
-      : { takeProfitBps: cs?.takeProfitBps ?? null, stopLossBps: cs?.stopLossBps ?? null, trailingStopBps: cs?.trailingStopBps ?? null };
+    const exits = pos.exitRulesSaved ? exitRulesOf(pos) : exitRulesOf(cs);
     const flip = flipParamsFrom(own ? (pos.managementParams ?? cs?.managementParams) : cs?.managementParams);
     const label = leader?.label ?? (pos.origin === "telegram" ? "Telegram" : pos.origin === "panel" ? "Panel" : "manuel");
     const compoundMinutes = own ? (pos.feeMode === "hold" ? null : pos.compoundMinutes) : (cs?.compoundIntervalMinutes ?? null);
@@ -202,7 +207,10 @@ async function manageAll(
     }
     sim = { ...sim, bins: applyMove(sim.bins, sim.activeId, info.activeBinId, info.binStep), activeId: info.activeBinId };
 
-    const state: ManagedPosition = { ...sim, binStep: info.binStep };
+    const base: ManagedPosition = { ...sim, binStep: info.binStep };
+    const now = Date.now();
+    const exitState = advanceExitState(exitStateFrom(pos.exitState), { pnlBps: pnlBps(base).pnlBps, activeId: base.activeId, upperBinId: base.upperBinId, now }, exits);
+    const state: ManagedPosition = { ...base, exit: exitState, now };
     const d = decide(state, mode, exits, flip);
     sim.peakY = Math.max(sim.peakY, d.valueY);
 
@@ -236,7 +244,7 @@ async function manageAll(
 
     await db
       .update(schema.positions)
-      .set({ simState: sim as never, peakValue: String(sim.peakY / 1e9), currentValueSol: String(d.valueY / 1e9), lastManagedAt: new Date(), ...geometry(info) })
+      .set({ simState: sim as never, exitState: exitState as never, peakValue: String(sim.peakY / 1e9), currentValueSol: String(d.valueY / 1e9), lastManagedAt: new Date(), ...geometry(info) })
       .where(eq(schema.positions.id, pos.id));
     await snapshot(db, pos, d.valueY);
   }
@@ -294,7 +302,7 @@ async function record(db: Db, pos: typeof schema.positions.$inferSelect, key: st
 
 const shapeOf = (s: string | null): Shape => (s === "spot" || s === "curve" || s === "bid_ask" ? s : "spot");
 
-const reasonTr = (r: string) => ({ take_profit: "TP", stop_loss: "SL", trailing_stop: "trailing stop" })[r] ?? r;
+const reasonTr = closeReasonTr;
 
 function describeFlip(label: string, pool: string, d: Extract<Decision, { do: "flip" }>, thresholdBps: number) {
   if (d.kind === "back") {
@@ -322,16 +330,22 @@ async function manageLive(
   // half-done state (mid-flip the token sits in the wallet). Don't record it, don't decide on it.
   const activity = await positionActivity(db, pos.id);
   if (activity.busy) return;
-  const { state, activeId, binStep, feeX, feeY, pnlKnown } = await readLivePosition(builder, pos, activity.lastActionAt);
+  const read = await readLivePosition(builder, pos, activity.lastActionAt);
+  const { activeId, binStep, feeX, feeY, pnlKnown } = read;
   // Nothing readable in the bins (RPC lag right after open, or really emptied): keep the last good value.
   // Writing 0 here is what showed a fresh position as −100% in the panel.
-  if (!(valueInY(state.bins, state.activeId, state.binStep) > 0)) {
+  if (!(valueInY(read.state.bins, read.state.activeId, read.state.binStep) > 0)) {
     log.warn({ position: pos.id }, "position read shows no liquidity; value not updated, no decision");
     return;
   }
   // Right after an open / any action the RPC may still show the old state: no exits or flips for SETTLE_MS.
   const since = Math.max(activity.lastActionAt?.getTime() ?? 0, pos.fundedAt?.getTime() ?? 0, pos.openedAt?.getTime() ?? 0);
   const settling = Date.now() - since < SETTLE_MS;
+  // Exit memory (bounce low, time above range) only moves on trusted reads: not while settling, not on an unknown basis.
+  const now = Date.now();
+  const prevExit = exitStateFrom(pos.exitState);
+  const exitState = settling || !pnlKnown ? prevExit : advanceExitState(prevExit, { pnlBps: pnlBps(read.state).pnlBps, activeId, upperBinId: read.state.upperBinId, now }, exits);
+  const state: ManagedPosition = { ...read.state, exit: exitState, now };
   // PnL basis unknown (an old withdrawal was never measured): flips/compound go on, TP/SL wait for the chain ledger.
   const raw = decide(state, mode, pnlKnown ? exits : NO_EXITS, flip);
   let d: Decision = settling ? { do: "hold", pnlBps: raw.pnlBps, valueY: raw.valueY } : raw;
@@ -351,6 +365,7 @@ async function manageLive(
     .update(schema.positions)
     .set({
       peakValue: String(peak / 1e9),
+      exitState: exitState as never,
       currentValueSol: String(d.valueY / 1e9),
       lastManagedAt: new Date(),
       ...geometry(info),
@@ -364,7 +379,7 @@ async function manageLive(
   if (d.do === "hold") {
     // Settling, or an exit waiting for its second read: no compound either.
     if (settling || raw.do === "close") return;
-    const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: compoundMinutes, minLamports: compoundMin });
+    const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: compoundMinutes, minLamports: compoundMin, widthBins: state.upperBinId - state.lowerBinId + 1, priorityMicroLamports: PRIORITY });
     if (c.do === "compound") {
       const slot = Math.floor(Date.now() / (compoundMinutes! * 60_000));
       if (pos.feeMode === "sell") {
@@ -464,6 +479,9 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
           takeProfitBps: m?.takeProfitBps ?? null,
           stopLossBps: m?.stopLossBps ?? null,
           trailingStopBps: m?.trailingStopBps ?? null,
+          slBounceBps: m?.slBounceBps ?? null,
+          hardStopBps: m?.hardStopBps ?? null,
+          oorAboveMinutes: m?.oorAboveMinutes ?? null,
           exitRulesSaved: true,
         })
         .onConflictDoNothing()
@@ -554,8 +572,13 @@ async function manageDammLive(db: Db, management: Queue<ManagementJob>, log: Log
       const since = Math.max(activity.lastActionAt?.getTime() ?? 0, pos.fundedAt?.getTime() ?? 0, pos.openedAt?.getTime() ?? 0);
       // Unmeasured withdrawal (legacy) → PnL basis unknown → no TP/SL.
       if (Date.now() - since < SETTLE_MS || pos.withdrawnSol === null) continue;
-      const exits = pos.exitRulesSaved ? { takeProfitBps: pos.takeProfitBps, stopLossBps: pos.stopLossBps, trailingStopBps: pos.trailingStopBps } : NO_EXITS;
-      const d = decide({ bins: [{ id: 0, x: 0, y: value }], activeId: 0, binStep: 1, depositedY: Number(pos.depositedSol), claimedFeesY: feesTakenOutLamports(pos), peakY: peak, entryActiveId: 0, lastFlipActiveId: null, lowerBinId: 0, upperBinId: 0 }, "mirror", exits);
+      // DAMM V2 has no bins: the out-of-range timer does not apply (activeId 0 = upper 0, never "above").
+      const exits = pos.exitRulesSaved ? exitRulesOf(pos) : NO_EXITS;
+      const base: ManagedPosition = { bins: [{ id: 0, x: 0, y: value }], activeId: 0, binStep: 1, depositedY: Number(pos.depositedSol), claimedFeesY: feesTakenOutLamports(pos), peakY: peak, entryActiveId: 0, lastFlipActiveId: null, lowerBinId: 0, upperBinId: 0 };
+      const now = Date.now();
+      const exitState = advanceExitState(exitStateFrom(pos.exitState), { pnlBps: pnlBps(base).pnlBps, activeId: 0, upperBinId: 0, now }, exits);
+      await db.update(schema.positions).set({ exitState: exitState as never }).where(eq(schema.positions.id, pos.id));
+      const d = decide({ ...base, exit: exitState, now }, "mirror", exits);
       if (d.do !== "close") {
         exitSeen.delete(pos.id);
         continue;

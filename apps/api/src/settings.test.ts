@@ -71,3 +71,14 @@ describe("copy settings DTO ↔ row", () => {
     expect(toRow(CopySettingsDto.parse(dto))).toMatchObject({ sizingPercentBps: 2800, maxSolPerAdd: 1_000_000_000n, stopLossBps: 1000, trailingStopBps: 500 });
   });
 });
+
+describe("hard stop vs stop loss", () => {
+  it("a hard stop shallower than the stop loss is refused", async () => {
+    const { hardStopDeepEnough, CopySettingsDto } = await import("./settings.js");
+    expect(hardStopDeepEnough({ stopLossPct: 10, hardStopPct: 30 })).toBe(true);
+    expect(hardStopDeepEnough({ stopLossPct: 10, hardStopPct: 5 })).toBe(false);
+    expect(hardStopDeepEnough({ stopLossPct: null, hardStopPct: 5 })).toBe(true);
+    expect(CopySettingsDto.safeParse({ exit: { stopLossPct: 10, hardStopPct: 5 } }).success).toBe(false);
+    expect(CopySettingsDto.safeParse({ exit: { stopLossPct: 10, slBouncePct: 3, hardStopPct: 30, oorAboveMinutes: 60 } }).success).toBe(true);
+  });
+});

@@ -18,7 +18,7 @@ import * as schema from "./schema.js";
  *   node packages/db/dist/cli.js data:purge-dry-run [--yes]
  *     Deletes dry-run (simulated) positions, their PnL snapshots and dry-run Copy Logs rows. Live data is not touched.
  *   node packages/db/dist/cli.js leader:add --address <addr> --label <name> [--pct 50] [--max-per-tx 2]
- *        [--max-per-position 10] [--tp 5] [--sl 5] [--trailing 5] [--no-damm] [--no-meme] [--strategies spot,curve,bid_ask,custom]
+ *        [--max-per-position 10] [--tp 5] [--sl 5] [--trailing 5] [--bounce 3] [--hard-stop 30] [--oor-above 60] [--no-damm] [--no-meme] [--strategies spot,curve,bid_ask,custom]
  *        [--mode mirror|staged_flip|bottom_flip|precision_hybrid] [--flip-threshold 10]   (flip threshold in %, default 10)
  *        [--compound 60]   (auto-compound every N minutes when fees ≥ COMPOUND_MIN_LAMPORTS; 0 = off)
  *   node packages/db/dist/cli.js leader:list
@@ -26,7 +26,7 @@ import * as schema from "./schema.js";
  *   node packages/db/dist/cli.js wallet:create --label agent [--out keystore/agent.json] [--passphrase-file secrets/keystore_passphrase]
  *     Generates a NEW agent wallet (never import your main wallet), writes it encrypted, prints only the public key.
  *   node packages/db/dist/cli.js risk:show | risk:set [--max-per-tx 1] [--max-per-day 10] | kill | unkill
- *   node packages/db/dist/cli.js manual:set [--mode staged_flip] [--flip-threshold 10] [--tp 10] [--sl 10] [--trailing 5] [--compound 60] [--off]
+ *   node packages/db/dist/cli.js manual:set [--mode staged_flip] [--flip-threshold 10] [--tp 10] [--sl 10] [--trailing 5] [--bounce 3] [--hard-stop 30] [--oor-above 60] [--compound 60] [--off]
  *     How the bot manages positions YOU open in the bot wallet (found automatically every 5 min, live mode).
  *   node packages/db/dist/cli.js manual:show
  *
@@ -53,6 +53,9 @@ const { values: o } = parseArgs({
     tp: { type: "string" },
     sl: { type: "string" },
     trailing: { type: "string" },
+    bounce: { type: "string" },
+    "hard-stop": { type: "string" },
+    "oor-above": { type: "string" },
     strategies: { type: "string" },
     "no-damm": { type: "boolean", default: false },
     "no-meme": { type: "boolean", default: false },
@@ -164,6 +167,9 @@ try {
         takeProfitBps: exitBps(o.tp),
         stopLossBps: exitBps(o.sl),
         trailingStopBps: exitBps(o.trailing),
+        slBounceBps: exitBps(o.bounce),
+        hardStopBps: exitBps(o["hard-stop"]),
+        oorAboveMinutes: o["oor-above"] && Number(o["oor-above"]) > 0 ? Math.round(Number(o["oor-above"])) : null,
         ...(o.mode ? { managementMode: parseMode(o.mode) } : {}),
         ...(o["flip-threshold"] ? { managementParams: { flipThresholdBps: toBps(o["flip-threshold"]) } } : {}),
         ...(o.compound ? { compoundIntervalMinutes: Number(o.compound) || null } : {}),
@@ -241,6 +247,9 @@ try {
         ...(o.tp !== undefined ? { takeProfitBps: exitBps(o.tp) } : {}),
         ...(o.sl !== undefined ? { stopLossBps: exitBps(o.sl) } : {}),
         ...(o.trailing !== undefined ? { trailingStopBps: exitBps(o.trailing) } : {}),
+        ...(o.bounce !== undefined ? { slBounceBps: exitBps(o.bounce) } : {}),
+        ...(o["hard-stop"] !== undefined ? { hardStopBps: exitBps(o["hard-stop"]) } : {}),
+        ...(o["oor-above"] !== undefined ? { oorAboveMinutes: Number(o["oor-above"]) > 0 ? Math.round(Number(o["oor-above"])) : null } : {}),
         ...(o.compound !== undefined ? { compoundIntervalMinutes: Number(o.compound) || null } : {}),
       };
       await db.insert(schema.manualSettings).values(v).onConflictDoUpdate({ target: schema.manualSettings.userId, set: v });
@@ -255,7 +264,7 @@ try {
         break;
       }
       const f = (m.managementParams as { flipThresholdBps?: number }).flipThresholdBps ?? 1000;
-      console.log(`manual positions: ${m.enabled ? "managed" : "off"} | mode ${m.managementMode}${m.managementMode === "staged_flip" ? ` %${f / 100}` : ""} | TP ${m.takeProfitBps ? m.takeProfitBps / 100 + "%" : "-"} SL ${m.stopLossBps ? m.stopLossBps / 100 + "%" : "-"} trailing ${m.trailingStopBps ? m.trailingStopBps / 100 + "%" : "-"} | compound ${m.compoundIntervalMinutes ? m.compoundIntervalMinutes + " dk" : "kapalı"}`);
+      console.log(`manual positions: ${m.enabled ? "managed" : "off"} | mode ${m.managementMode}${m.managementMode === "staged_flip" ? ` %${f / 100}` : ""} | TP ${m.takeProfitBps ? m.takeProfitBps / 100 + "%" : "-"} SL ${m.stopLossBps ? m.stopLossBps / 100 + "%" : "-"} trailing ${m.trailingStopBps ? m.trailingStopBps / 100 + "%" : "-"} bounce ${m.slBounceBps ? m.slBounceBps / 100 : "-"} hard ${m.hardStopBps ? m.hardStopBps / 100 + "%" : "-"} oor-above ${m.oorAboveMinutes ? m.oorAboveMinutes + " dk" : "-"} | compound ${m.compoundIntervalMinutes ? m.compoundIntervalMinutes + " dk" : "kapalı"}`);
       break;
     }
     case "risk:show": {

@@ -98,6 +98,10 @@ export interface OpenJob {
   takeProfitBps?: number | null;
   stopLossBps?: number | null;
   trailingStopBps?: number | null;
+  /** Stop after bounce (bps off the low), hard stop (bps), close after N minutes above the range. */
+  slBounceBps?: number | null;
+  hardStopBps?: number | null;
+  oorAboveMinutes?: number | null;
   /** Telegram chat to answer when it lands. */
   chatId?: string;
 }

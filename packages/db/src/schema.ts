@@ -191,6 +191,10 @@ export const copySettings = pgTable("copy_settings", {
   takeProfitBps: integer("take_profit_bps"),
   stopLossBps: integer("stop_loss_bps"),
   trailingStopBps: integer("trailing_stop_bps"),
+  /** Stop after bounce (bps above the low); hard stop (bps); close after N minutes above the range. NULL = off. */
+  slBounceBps: integer("sl_bounce_bps"),
+  hardStopBps: integer("hard_stop_bps"),
+  oorAboveMinutes: integer("oor_above_minutes"),
   exitCurrency: valueCurrency("exit_currency").notNull().default("sol"),
 
   // 3. Ne kopyalanacak
@@ -238,6 +242,10 @@ export const manualSettings = pgTable("manual_settings", {
   takeProfitBps: integer("take_profit_bps"),
   stopLossBps: integer("stop_loss_bps"),
   trailingStopBps: integer("trailing_stop_bps"),
+  /** Stop after bounce (bps above the low); hard stop (bps); close after N minutes above the range. NULL = off. */
+  slBounceBps: integer("sl_bounce_bps"),
+  hardStopBps: integer("hard_stop_bps"),
+  oorAboveMinutes: integer("oor_above_minutes"),
   compoundIntervalMinutes: integer("compound_interval_minutes"),
   updatedAt: updatedAt(),
 });
@@ -308,6 +316,11 @@ export const positions = pgTable(
     takeProfitBps: integer("take_profit_bps"),
     stopLossBps: integer("stop_loss_bps"),
     trailingStopBps: integer("trailing_stop_bps"),
+    slBounceBps: integer("sl_bounce_bps"),
+    hardStopBps: integer("hard_stop_bps"),
+    oorAboveMinutes: integer("oor_above_minutes"),
+    /** Exit memory between manager reads (core ExitState): armed bounce low, last PnL, above-range since. */
+    exitState: jsonb("exit_state").$type<Record<string, unknown>>(),
     exitRulesSaved: boolean("exit_rules_saved").notNull().default(false),
     /** High-water mark for the trailing stop, in exit currency. */
     peakValue: numeric("peak_value", { precision: 30, scale: 9 }),

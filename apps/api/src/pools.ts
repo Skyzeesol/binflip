@@ -7,6 +7,7 @@ import { PublicKey } from "@solana/web3.js";
 import { PROGRAM_IDS, QUEUES, TokenInfoClient, binsForRange, type Config, type OpenJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 import { MeteoraData, jupTokens, num, poolRow } from "./meteora.js";
+import { hardStopDeepEnough } from "./settings.js";
 
 const SOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -250,12 +251,16 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
     takeProfitPct: z.number().min(0.1).max(10_000).nullable().optional(),
     stopLossPct: z.number().min(0.1).max(100).nullable().optional(),
     trailingPct: z.number().min(0.1).max(100).nullable().optional(),
+    slBouncePct: z.number().min(0).max(100).nullable().optional(),
+    hardStopPct: z.number().min(0).max(100).nullable().optional(),
+    oorAboveMinutes: z.number().int().min(0).max(10_080).nullable().optional(),
   });
 
   app.post("/v1/pools/:address/open", async (req, reply) => {
     const { address } = z.object({ address: base58 }).parse(req.params);
     const b = OpenBody.parse(req.body);
     if (b.lowerPct >= b.upperPct) return reply.code(400).send({ error: "alt sınır üst sınırdan küçük olmalı" });
+    if (!hardStopDeepEnough(b)) return reply.code(400).send({ error: "Hard stop, stop loss'tan daha derin (ya da eşit) olmalı" });
     const job = toOpenJob(req.userId!, address, b, "panel");
     await openQueue.add("open", job, { jobId: `open_${job.requestId}`, attempts: 1, removeOnComplete: { age: 86_400 } });
     return { ok: true, requestId: job.requestId, mode: config.mode };
@@ -279,6 +284,9 @@ export function toOpenJob(
     takeProfitPct?: number | null;
     stopLossPct?: number | null;
     trailingPct?: number | null;
+    slBouncePct?: number | null;
+    hardStopPct?: number | null;
+    oorAboveMinutes?: number | null;
   },
   origin: "panel" | "telegram",
   chatId?: string,
@@ -302,6 +310,9 @@ export function toOpenJob(
     takeProfitBps: bps(b.takeProfitPct),
     stopLossBps: bps(b.stopLossPct),
     trailingStopBps: bps(b.trailingPct),
+    slBounceBps: bps(b.slBouncePct),
+    hardStopBps: bps(b.hardStopPct),
+    oorAboveMinutes: b.oorAboveMinutes && b.oorAboveMinutes > 0 ? b.oorAboveMinutes : null,
     ...(chatId ? { chatId } : {}),
   };
 }

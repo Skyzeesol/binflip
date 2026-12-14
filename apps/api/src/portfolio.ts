@@ -7,6 +7,7 @@ import { NOTIFICATION_KINDS, QUEUES, TokenInfoClient, WSOL_MINT, type Config, ty
 import { schema, type Db } from "@binflip/db";
 import { history, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary } from "./portfolioMath.js";
 import { MeteoraData, closedPool, num } from "./meteora.js";
+import { hardStopDeepEnough } from "./settings.js";
 
 type Pos = typeof schema.positions.$inferSelect;
 
@@ -93,7 +94,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       ...m,
       range: rangeVsPrice(p.lowerBinId, p.upperBinId, p.activeBinId, p.binStep),
       bins: { lower: p.lowerBinId, upper: p.upperBinId, active: p.activeBinId, binStep: p.binStep },
-      exits: { takeProfitPct: p.takeProfitBps === null ? null : p.takeProfitBps / 100, stopLossPct: p.stopLossBps === null ? null : p.stopLossBps / 100, trailingPct: p.trailingStopBps === null ? null : p.trailingStopBps / 100 },
+      exits: { takeProfitPct: p.takeProfitBps === null ? null : p.takeProfitBps / 100, stopLossPct: p.stopLossBps === null ? null : p.stopLossBps / 100, trailingPct: p.trailingStopBps === null ? null : p.trailingStopBps / 100, slBouncePct: p.slBounceBps === null ? null : p.slBounceBps / 100, hardStopPct: p.hardStopBps === null ? null : p.hardStopBps / 100, oorAboveMinutes: p.oorAboveMinutes, slArmedLowPct: armedLowPct(p.exitState), oorAboveSince: oorSince(p.exitState) },
       flips: (p.simState as { flips?: number } | null)?.flips ?? null,
       openedAt: p.openedAt ?? p.createdAt,
       closedAt: p.closedAt,
@@ -297,14 +298,27 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     takeProfitPct: z.number().min(0.1).max(10_000).nullable(),
     stopLossPct: z.number().min(0.1).max(100).nullable(),
     trailingPct: z.number().min(0.1).max(100).nullable(),
+    // Optional so older clients (and Telegram) that only send TP/SL/trailing keep the rest as is.
+    slBouncePct: z.number().min(0).max(100).nullable().optional(),
+    hardStopPct: z.number().min(0).max(100).nullable().optional(),
+    oorAboveMinutes: z.number().int().min(0).max(10_080).nullable().optional(),
   });
   app.put("/v1/portfolio/positions/:id/exits", async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const e = Exits.parse(req.body);
+    if (!hardStopDeepEnough(e)) return reply.code(400).send({ error: "Hard stop, stop loss'tan daha derin (ya da eşit) olmalı" });
     const toBps = (v: number | null) => (v === null || v <= 0 ? null : Math.round(v * 100));
     const res = await db
       .update(schema.positions)
-      .set({ takeProfitBps: toBps(e.takeProfitPct), stopLossBps: toBps(e.stopLossPct), trailingStopBps: toBps(e.trailingPct), exitRulesSaved: true })
+      .set({
+        takeProfitBps: toBps(e.takeProfitPct),
+        stopLossBps: toBps(e.stopLossPct),
+        trailingStopBps: toBps(e.trailingPct),
+        ...(e.slBouncePct !== undefined ? { slBounceBps: toBps(e.slBouncePct) } : {}),
+        ...(e.hardStopPct !== undefined ? { hardStopBps: toBps(e.hardStopPct) } : {}),
+        ...(e.oorAboveMinutes !== undefined ? { oorAboveMinutes: e.oorAboveMinutes && e.oorAboveMinutes > 0 ? e.oorAboveMinutes : null } : {}),
+        exitRulesSaved: true,
+      })
       .where(and(eq(schema.positions.id, id), eq(schema.positions.userId, req.userId!)))
       .returning({ id: schema.positions.id });
     if (!res.length) return reply.code(404).send({ error: "pozisyon bulunamadı" });
@@ -420,4 +434,16 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, userId));
     return w ?? null;
   }
+}
+
+/** Stop after bounce armed: the lowest PnL (%) since it armed; null = not armed. */
+function armedLowPct(v: unknown): number | null {
+  const low = (v as { armedLowBps?: unknown } | null)?.armedLowBps;
+  return typeof low === "number" ? low / 100 : null;
+}
+
+/** Since when the price has been above the range (ISO), for the out-of-range countdown. */
+function oorSince(v: unknown): string | null {
+  const t = (v as { oorAboveSince?: unknown } | null)?.oorAboveSince;
+  return typeof t === "number" ? new Date(t).toISOString() : null;
 }

@@ -218,11 +218,14 @@ export function ExitsDialog({ p, onClose, onDone }: { p: PfPosition; onClose: ()
   const [tp, setTp] = useState(p.exits.takeProfitPct?.toString() ?? "");
   const [sl, setSl] = useState(p.exits.stopLossPct?.toString() ?? "");
   const [tr, setTr] = useState(p.exits.trailingPct?.toString() ?? "");
+  const [bounce, setBounce] = useState(p.exits.slBouncePct?.toString() ?? "");
+  const [hard, setHard] = useState(p.exits.hardStopPct?.toString() ?? "");
+  const [oor, setOor] = useState(p.exits.oorAboveMinutes?.toString() ?? "");
   const [err, setErr] = useState<string | null>(null);
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
   const save = async () => {
     try {
-      await put(`/v1/portfolio/positions/${p.id}/exits`, { takeProfitPct: num(tp), stopLossPct: num(sl), trailingPct: num(tr) });
+      await put(`/v1/portfolio/positions/${p.id}/exits`, { takeProfitPct: num(tp), stopLossPct: num(sl), trailingPct: num(tr), slBouncePct: num(bounce), hardStopPct: num(hard), oorAboveMinutes: num(oor) });
       onDone("Çıkış kuralları kaydedildi.");
     } catch (e) {
       setErr((e as Error).message);
@@ -239,6 +242,14 @@ export function ExitsDialog({ p, onClose, onDone }: { p: PfPosition; onClose: ()
         <label className="field">Trailing stop (%) <span className="hint">Binflip eklentisi: pozisyon kâra geçtikten sonra zirveden bu kadar düşerse kapatır.</span>
           <input type="number" min={0.1} placeholder="kapalı" value={tr} onChange={(e) => setTr(e.target.value)} />
         </label>
+        <div className="row">
+          <label className="field">Stop after bounce (puan)<input type="number" min={0} placeholder="kapalı" value={bounce} onChange={(e) => setBounce(e.target.value)} /></label>
+          <label className="field">Hard stop (%)<input type="number" min={0} placeholder="kapalı" value={hard} onChange={(e) => setHard(e.target.value)} /></label>
+          <label className="field">Out of range above (dk)<input type="number" min={0} placeholder="kapalı" value={oor} onChange={(e) => setOor(e.target.value)} /></label>
+        </div>
+        <div className="hint">Stop after bounce doluysa SL hemen satmaz: kurulur, dibi izler, PnL dipten bu kadar puan toparlanınca kapatır. Hard stop bu zararda beklemeden kapatır (SL'den derin olmalı).</div>
+        {p.exits.slArmedLowPct != null && <div className="note">SL kuruldu: en dip PnL %{p.exits.slArmedLowPct.toFixed(2)}. Tepki bekleniyor.</div>}
+        {p.exits.oorAboveSince && <div className="note">Fiyat {new Date(p.exits.oorAboveSince).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })} itibarıyla aralığın üstünde.</div>}
         <div className="note">Boş bırakılan kural kapalıdır. Bu ayar sadece bu pozisyonu etkiler; kopya ayarlarındaki varsayılanlar değişmez.</div>
         {err && <div className="neg small">{err}</div>}
         <div className="pop-foot">
