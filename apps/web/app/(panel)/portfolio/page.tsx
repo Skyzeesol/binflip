@@ -136,7 +136,7 @@ export default function PortfolioPage() {
           {pf && (
             <FeeHistory
               metric={metric} setMetric={setMetric} group={group} setGroup={setGroup} range={range} setRange={setRange} proto={proto} setProto={setProto}
-              series={metric === "pnl" ? pf.history.pnl : pf.history.fee} days={pf.days} feeDays={pf.feeDays ?? []}
+              series={metric === "pnl" ? pf.history.pnl : pf.history.fee} days={pf.days} feeDays={pf.feeDays ?? []} months={pf.months ?? []}
             />
           )}
         </div>

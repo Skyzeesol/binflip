@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { PfBucket } from "@/lib/types";
+import type { PfBucket, PfMonth } from "@/lib/types";
 import { Amount, compact } from "@/components/Num";
 import { useCurrency } from "@/lib/currency";
 
@@ -26,6 +26,7 @@ export function FeeHistory(p: {
   series: PfBucket[];
   days: PfBucket[];
   feeDays: PfBucket[];
+  months?: PfMonth[];
 }) {
   const [view, setView] = useState<"chart" | "calendar">("calendar");
   const total = p.series.reduce((s, b) => s + (b.value ?? 0), 0);
@@ -62,7 +63,7 @@ export function FeeHistory(p: {
           ))}
         </select>
       </div>
-      {view === "chart" ? <Bars series={p.series} /> : <Calendar days={p.metric === "pnl" ? p.days : p.feeDays} />}
+      {view === "chart" ? <Bars series={p.series} /> : <Calendar days={p.metric === "pnl" ? p.days : p.feeDays} months={p.months ?? []} />}
       <div className="pf-history-foot">
         <span className="muted" title={p.metric === "fee" ? "Kapanan pozisyonların toplam fee'si; her pozisyonun fee'si kapandığı güne yazılır" : undefined}>{p.metric === "pnl" ? "Total profit" : "Total fee (closed positions)"}</span>{" "}
         <Amount sol={total} d={2} className={total >= 0 ? "pos" : "neg"} />
@@ -109,7 +110,7 @@ function Bars({ series }: { series: PfBucket[] }) {
   );
 }
 
-function Calendar({ days }: { days: PfBucket[] }) {
+function Calendar({ days, months }: { days: PfBucket[]; months: PfMonth[] }) {
   const now = new Date();
   const [ym, setYm] = useState({ y: now.getUTCFullYear(), m: now.getUTCMonth() });
   const byDay = useMemo(() => new Map(days.map((d) => [d.bucket, d])), [days]);
@@ -124,6 +125,7 @@ function Calendar({ days }: { days: PfBucket[] }) {
         <b>{MONTHS[ym.m]} {ym.y}</b>
         <button className="btn btn-sm btn-ghost" onClick={() => move(1)} aria-label="Sonraki ay">›</button>
       </div>
+      <MonthRow m={months.find((x) => x.month === `${ym.y}-${String(ym.m + 1).padStart(2, "0")}`) ?? null} />
       <div className="cal-grid">
         {DOW.map((d) => <div key={d} className="cal-dow">{d}</div>)}
         {cells.map((d, i) => {
@@ -141,6 +143,24 @@ function Calendar({ days }: { days: PfBucket[] }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/** Met Flipper's month row: the numbers of the month the calendar shows (days count by close date, UTC). */
+function MonthRow({ m }: { m: PfMonth | null }) {
+  if (!m) return <div className="cal-month small muted">Bu ay kapanan pozisyon yok.</div>;
+  const day = (d: string) => Number(d.slice(8, 10));
+  return (
+    <div className="cal-month small" lang="en">
+      <span>PnL <Amount sol={m.pnl} d={4} className={m.pnl >= 0 ? "pos" : "neg"} /></span>
+      <span>Win rate <b>{m.winRate === null ? "—" : `${Math.round(m.winRate * 100)}%`}</b></span>
+      <span>Closes <b>{m.closes}</b></span>
+      <span>Flips <b>{m.flips}</b></span>
+      <span>Fees <Amount sol={m.fee} d={4} /></span>
+      {m.best && <span>Best day <b>{day(m.best.day)}</b> <Amount sol={m.best.pnl} d={4} className={m.best.pnl >= 0 ? "pos" : "neg"} /></span>}
+      {m.worst && m.worst.day !== m.best?.day && <span>Worst day <b>{day(m.worst.day)}</b> <Amount sol={m.worst.pnl} d={4} className={m.worst.pnl >= 0 ? "pos" : "neg"} /></span>}
+      {m.known < m.closes && <span className="muted" title="PnL'i bilinmeyen kapanışlar toplama ve kazanma oranına katılmaz">{m.closes - m.known} kapanışın PnL'i eksik</span>}
     </div>
   );
 }

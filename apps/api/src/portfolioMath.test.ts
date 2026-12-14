@@ -117,3 +117,29 @@ describe("chain ledger metrics", () => {
     expect(m.totalFee).toBeCloseTo(0.0016, 9);
   });
 });
+
+describe("calendar month rows", () => {
+  it("sums by close month, win rate over known PnL only, best/worst day, flips", async () => {
+    const { monthStats } = await import("./portfolioMath.js");
+    const d = (s: string) => new Date(`${s}T12:00:00Z`);
+    const m = monthStats(
+      [
+        { at: d("2026-11-02"), pnl: 0.2, fee: 0.05 },
+        { at: d("2026-11-02"), pnl: -0.05, fee: 0.01 },
+        { at: d("2026-11-10"), pnl: -0.3, fee: 0.02 },
+        { at: d("2026-11-11"), pnl: null, fee: 0.01 },
+        { at: d("2026-12-01"), pnl: 0.1, fee: 0 },
+      ],
+      [d("2026-11-03"), d("2026-11-04"), d("2026-12-05")],
+    );
+    expect(m.map((x) => x.month)).toEqual(["2026-11", "2026-12"]);
+    const nov = m[0]!;
+    expect(nov).toMatchObject({ closes: 4, known: 3, wins: 1, flips: 2 });
+    expect(nov.pnl).toBeCloseTo(-0.15);
+    expect(nov.fee).toBeCloseTo(0.09);
+    expect(nov.winRate).toBeCloseTo(1 / 3);
+    expect(nov.best).toMatchObject({ day: "2026-11-02" });
+    expect(nov.best!.pnl).toBeCloseTo(0.15);
+    expect(nov.worst).toMatchObject({ day: "2026-11-10", pnl: -0.3 });
+  });
+});

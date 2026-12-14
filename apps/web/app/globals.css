@@ -203,6 +203,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 .pf-history-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .pf-history-foot { margin-top: 12px; display: flex; gap: 8px; align-items: center; }
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 17px; }
+.cal-month { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 10px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .cal-dow { text-align: center; color: var(--muted); font-size: 12.5px; padding-bottom: 4px; }
 .cal-day { min-height: 48px; border: 1px solid var(--border); border-radius: 8px; padding: 4px; display: grid; justify-items: center; align-content: start; gap: 2px; font-size: 12px; }

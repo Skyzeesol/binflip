@@ -175,6 +175,8 @@ export interface Portfolio {
   history: { pnl: PfBucket[]; fee: PfBucket[] };
   days: PfBucket[];
   feeDays?: PfBucket[];
+  /** Calendar month rows (UTC months). */
+  months?: PfMonth[];
 }
 
 export interface PfDetail {
@@ -211,4 +213,17 @@ export interface Prefs {
   notify: Record<string, boolean>;
   autoTpSl: { enabled: boolean; takeProfitPct: number; stopLossPct: number };
   allowTransferTax?: boolean;
+}
+
+export interface PfMonth {
+  month: string;
+  pnl: number;
+  fee: number;
+  closes: number;
+  known: number;
+  wins: number;
+  winRate: number | null;
+  flips: number;
+  best: { day: string; pnl: number } | null;
+  worst: { day: string; pnl: number } | null;
 }

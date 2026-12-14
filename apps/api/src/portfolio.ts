@@ -5,7 +5,7 @@ import { z } from "zod";
 import { Queue } from "bullmq";
 import { NOTIFICATION_KINDS, QUEUES, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
-import { history, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary } from "./portfolioMath.js";
+import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary } from "./portfolioMath.js";
 import { MeteoraData, closedPool, num } from "./meteora.js";
 import { hardStopDeepEnough } from "./settings.js";
 
@@ -163,6 +163,15 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     }
     const from = since(q.range);
     const inRange = closed.filter((v) => v.p.closedAt && v.p.closedAt >= from);
+    // Calendar month rows (all months, the calendar navigates freely): closes + confirmed flips.
+    const flipRows = await db
+      .select({ at: schema.txs.updatedAt })
+      .from(schema.txs)
+      .where(and(eq(schema.txs.userId, req.userId!), eq(schema.txs.kind, "flip"), eq(schema.txs.status, "confirmed"), eq(schema.txs.dryRun, config.mode !== "live")));
+    const months = monthStats(
+      closed.filter((v) => v.p.closedAt).map((v) => ({ at: v.p.closedAt!, pnl: v.m.pnl, fee: v.m.totalFee })),
+      flipRows.map((r) => r.at),
+    );
     return {
       summary,
       summarySource,
@@ -175,6 +184,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       // Calendar: one value per day over the range, PnL of positions closed that day.
       days: history(inRange.map((v) => ({ at: v.p.closedAt!, value: v.m.pnl })), "day"),
       feeDays: history(inRange.map((v) => ({ at: v.p.closedAt!, value: v.m.totalFee })), "day"),
+      months,
       from,
     };
   });

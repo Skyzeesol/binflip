@@ -180,3 +180,51 @@ export function chainSummary(
     expectedValue: winRate === null ? null : winRate * avg(wins.map((w) => w.pnl)) + (1 - winRate) * avg(losses.map((l) => l.pnl)),
   };
 }
+
+export interface MonthStat {
+  /** YYYY-MM (UTC). */
+  month: string;
+  pnl: number;
+  fee: number;
+  closes: number;
+  /** Closes with a known PnL; win rate is over these. */
+  known: number;
+  wins: number;
+  winRate: number | null;
+  flips: number;
+  best: { day: string; pnl: number } | null;
+  worst: { day: string; pnl: number } | null;
+}
+
+/**
+ * Met Flipper's calendar month row: PnL, fees, closes, win rate, flips, best / worst day. Positions count on the
+ * day they closed; unknown PnL is left out of sums and win rate (never counted as 0).
+ */
+export function monthStats(closes: Array<{ at: Date; pnl: number | null; fee: number }>, flips: Date[]): MonthStat[] {
+  const months = new Map<string, MonthStat & { days: Map<string, number> }>();
+  const get = (k: string) => {
+    let m = months.get(k);
+    if (!m) months.set(k, (m = { month: k, pnl: 0, fee: 0, closes: 0, known: 0, wins: 0, winRate: null, flips: 0, best: null, worst: null, days: new Map() }));
+    return m;
+  };
+  for (const c of closes) {
+    const day = c.at.toISOString().slice(0, 10);
+    const m = get(day.slice(0, 7));
+    m.closes += 1;
+    m.fee += Number.isFinite(c.fee) ? c.fee : 0;
+    if (c.pnl === null || !Number.isFinite(c.pnl)) continue;
+    m.known += 1;
+    m.pnl += c.pnl;
+    if (c.pnl > 0) m.wins += 1;
+    m.days.set(day, (m.days.get(day) ?? 0) + c.pnl);
+  }
+  for (const f of flips) get(f.toISOString().slice(0, 7)).flips += 1;
+  return [...months.values()]
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .map(({ days, ...m }) => {
+      const list = [...days.entries()].map(([day, pnl]) => ({ day, pnl }));
+      const best = list.reduce<{ day: string; pnl: number } | null>((b, d) => (!b || d.pnl > b.pnl ? d : b), null);
+      const worst = list.reduce<{ day: string; pnl: number } | null>((w, d) => (!w || d.pnl < w.pnl ? d : w), null);
+      return { ...m, winRate: m.known ? m.wins / m.known : null, best, worst };
+    });
+}
