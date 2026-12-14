@@ -1,10 +1,11 @@
 """Usage: python3 -I pilot_positions.py <dir>
 Pilot positions with on-chain net, matched to the leader's position.
-Inputs (scratchpad): bot_all.json (decoded wallet txs), deltas_all.json (per-tx wallet SOL/token deltas),
-bviq_oc.json (BviQ opens/closes from Ibrahim's actions), pairs9b.json (9BeSx matches).
-Output: ans/pilot/pilot_positions.csv + pilot_txs.csv
+Inputs in <dir>: bot_all.json (chain/botscan.mjs), deltas_all.json (chain/deltas.mjs),
+bviq_oc.json (BviQ opens/closes from Ibrahim's actions), pairs*.json (leader matches: pairs9b.json for 9BeSx,
+pairs_<label>.json from chain/leader_lag.mjs). bviq_oc.json and pairs9b.json are in data/pilot/.
+Output: <dir>/ans/pilot/pilot_positions.csv + pilot_txs.csv
 """
-import csv, json, os, sys
+import csv, glob, json, os, sys
 from datetime import datetime, timezone
 
 S = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))  # dir with the inputs; output goes to <dir>/ans/pilot
@@ -12,7 +13,11 @@ WSOL = "So11111111111111111111111111111111111111112"
 txs = json.load(open(f"{S}/bot_all.json"))
 dl = json.load(open(f"{S}/deltas_all.json"))
 oc = json.load(open(f"{S}/bviq_oc.json"))
-pairs9 = json.load(open(f"{S}/pairs9b.json")) if os.path.exists(f"{S}/pairs9b.json") else []
+pairs = []
+for f in sorted(glob.glob(f"{S}/pairs*.json")):
+    for q in json.load(open(f)):
+        q.setdefault("leader", "9BeSx" if f.endswith("pairs9b.json") else "")
+        pairs.append(q)
 iso = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 pos = {}  # position -> dict
@@ -77,26 +82,25 @@ lopens = oc["opens"]
 lclose = {c["position"]: c for c in oc["closes"]}
 lot = {o["position"]: o["sol_in"] for o in oc["opens"]}
 p9 = {}
-for q in pairs9:
-    k = q.get("bp")
-    if k:
-        p9[k] = q
+for q in pairs:
+    if q.get("bp") and q.get("lp"):
+        p9[q["bp"]] = q
 
 
 def match(r):
     if r["position"] in p9:
         q = p9[r["position"]]
-        return q.get("lp"), "9BeSx", q["t"] - q["lt"]
+        return q.get("lp"), q["leader"], q["t"] - q["lt"], q.get("lsig", "")
     best = None
     for o in lopens:
         if o["pool"] == r["pool"] and r["t_open"] and 0 <= r["t_open"] - o["t"] <= 120:
             if best is None or o["t"] > best["t"]:
                 best = o
     if best:
-        return best["position"], "BviQ", r["t_open"] - best["t"]
+        return best["position"], "BviQ", r["t_open"] - best["t"], best.get("sig", "")
     if r["t_open"] and 1796675400 <= r["t_open"] < 1796766600:  # after Ibrahim's BviQ data ends (12-07 20:30), before 9BeSx
-        return "", "BviQ (after data end)", None
-    return None, None, None
+        return "", "BviQ (after data end)", None, ""
+    return None, None, None, ""
 
 
 rows, txrows = [], []
@@ -119,7 +123,7 @@ for p in order:
     for x in allx:
         if m and m in x["d"]["dec"]:
             dec = x["d"]["dec"][m]
-    lp, leader, lag = match(r)
+    lp, leader, lag, lsig = match(r)
     net = sol(allx)
     rows.append({
         "position": p, "pool": r["pool"], "mint": m or "", "t_open_utc": iso(r["t_open"]) if r["t_open"] else "",
@@ -135,6 +139,7 @@ for p in order:
         "leader_moves": oc.get("agg", {}).get(lp, {}).get("moves", ""),
         "leader_lp_sol_net": round(oc["agg"][lp]["sol"], 9) if lp in oc.get("agg", {}) else "",
         "leader_lp_token_net_ui": round(oc["agg"][lp]["tok"], 6) if lp in oc.get("agg", {}) else "",
+        "leader_open_sig": lsig,
     })
     for k, x in r["txs"]:
         txrows.append([p, k, x["sig"], iso(x["t"]), 0, x["d"]["sol"] / 1e9, x["d"]["fee"] / 1e9, x["d"]["newRent"] / 1e9, x["d"]["closedBack"] / 1e9, x["d"]["tok"].get(m, "0") if m else "0"])
