@@ -1,0 +1,308 @@
+{
+ "generatedAt": "2026-12-14T21:23:19.800Z",
+ "from": "2026-12-10T21:00:00Z",
+ "leaders": [
+  "BviQcBvnWv5HHxHcouTwRFhrAMPNKuMLzEaSuxCuv6eU",
+  "9BeSxFxjzrp7aMqWNYDavpMicPqCBaJWatknUkhPQoP2",
+  "6DkpcSfJiSGXY5p7FrWDaMhS2uoiVpDU6P9nS7X44ymV"
+ ],
+ "recorderDirs": [
+  "/home/claude/ilginc/live",
+  "/home/claude/ilginc/backfill-20261211/rec"
+ ],
+ "solUsd": 56.482,
+ "lotSol": 0.1,
+ "coverage": {
+  "hours": 97,
+  "gapHours": 0,
+  "gapHourList": [],
+  "gapKinds": [],
+  "recorderLog": "/home/claude/ilginc/recorder.log"
+ },
+ "selection": {
+  "leaderOpens": 1039,
+  "matched": 894,
+  "noTable": 0,
+  "notInUniverse": 145,
+  "v0Eligible": 334,
+  "v1Eligible": 630,
+  "recoveredByV1": 296,
+  "lostByV1": 0,
+  "v0Top3": 165,
+  "v1Top3": 191,
+  "v0Top10": 272,
+  "v1Top10": 301,
+  "v0RecordedEligible": 185,
+  "v1RejectReasons": {
+   "sol_not_y": 102,
+   "bin_step_4": 17,
+   "bin_step_5": 23,
+   "tvl_low": 59,
+   "bin_step_1": 26,
+   "no_fee_rate": 5,
+   "bin_step_8": 4,
+   "bin_step_2": 12,
+   "bin_step_30": 8,
+   "bin_step_160": 20
+  },
+  "actual": {
+   "scout": {
+    "leaderOpens": 1039,
+    "heldAlready": 131,
+    "openedWithin10min": 32,
+    "caught": 163
+   },
+   "scout-v1": {
+    "leaderOpens": 1039,
+    "heldAlready": 136,
+    "openedWithin10min": 30,
+    "caught": 166
+   },
+   "scout-v1x": {
+    "leaderOpens": 1039,
+    "heldAlready": 138,
+    "openedWithin10min": 32,
+    "caught": 170
+   }
+  }
+ },
+ "variants": {
+  "scout": {
+   "decisions": 2893,
+   "opened": 287,
+   "closed": 284,
+   "invSol": -4.9041,
+   "costSol": 0.3998,
+   "feeEstSol": 0.14328,
+   "netEstSol": -5.16062,
+   "netEstPctOfLotPerPosition": -18.17,
+   "lotSol": 28.4,
+   "netEstPctPerSolCommitted": -18.17,
+   "winners": 0,
+   "medianHeldMin": 34,
+   "metered": 272,
+   "meteredLotSol": 27.2,
+   "meteredFeeEstSol": 0.13932,
+   "binFeeSol": 6.61178,
+   "binNetSol": 1.57666,
+   "binNetPctPerSolCommitted": 5.8,
+   "twinNetSol": -1.02339,
+   "twinNetPctPerSolCommitted": -3.76,
+   "binWinners": 93,
+   "byReason": {
+    "fee_rate_drop": 274,
+    "max_hold": 10
+   },
+   "byLeader": {
+    "inLeaderPool": {
+     "closed": 84,
+     "invSol": -2.54725,
+     "costSol": 0.12698,
+     "feeEstSol": 0.06683,
+     "netEstSol": -2.6074,
+     "netEstPctOfLotPerPosition": -31.04,
+     "lotSol": 8.4,
+     "netEstPctPerSolCommitted": -31.04,
+     "winners": 0,
+     "medianHeldMin": 40,
+     "metered": 80,
+     "meteredLotSol": 8,
+     "meteredFeeEstSol": 0.06602,
+     "binFeeSol": 3.86654,
+     "binNetSol": 1.25177,
+     "binNetPctPerSolCommitted": 15.65,
+     "twinNetSol": -0.34025,
+     "twinNetPctPerSolCommitted": -4.25,
+     "binWinners": 41,
+     "byReason": {
+      "fee_rate_drop": 80,
+      "max_hold": 4
+     }
+    },
+    "scoutOnly": {
+     "closed": 200,
+     "invSol": -2.35686,
+     "costSol": 0.27282,
+     "feeEstSol": 0.07645,
+     "netEstSol": -2.55322,
+     "netEstPctOfLotPerPosition": -12.77,
+     "lotSol": 20,
+     "netEstPctPerSolCommitted": -12.77,
+     "winners": 0,
+     "medianHeldMin": 30,
+     "metered": 192,
+     "meteredLotSol": 19.2,
+     "meteredFeeEstSol": 0.0733,
+     "binFeeSol": 2.74524,
+     "binNetSol": 0.3249,
+     "binNetPctPerSolCommitted": 1.69,
+     "twinNetSol": -0.68314,
+     "twinNetPctPerSolCommitted": -3.56,
+     "binWinners": 52,
+     "byReason": {
+      "fee_rate_drop": 194,
+      "max_hold": 6
+     }
+    }
+   }
+  },
+  "scout-v1": {
+   "decisions": 2893,
+   "opened": 283,
+   "closed": 280,
+   "invSol": -5.66167,
+   "costSol": 0.40946,
+   "feeEstSol": 0.52904,
+   "netEstSol": -5.54209,
+   "netEstPctOfLotPerPosition": -19.79,
+   "lotSol": 28,
+   "netEstPctPerSolCommitted": -19.79,
+   "winners": 1,
+   "medianHeldMin": 30,
+   "metered": 263,
+   "meteredLotSol": 26.3,
+   "meteredFeeEstSol": 0.5215,
+   "binFeeSol": 8.01792,
+   "binNetSol": 2.32923,
+   "binNetPctPerSolCommitted": 8.86,
+   "twinNetSol": -1.36457,
+   "twinNetPctPerSolCommitted": -5.19,
+   "binWinners": 104,
+   "byReason": {
+    "fee_rate_drop": 270,
+    "max_hold": 10
+   },
+   "byLeader": {
+    "inLeaderPool": {
+     "closed": 97,
+     "invSol": -2.82522,
+     "costSol": 0.15475,
+     "feeEstSol": 0.38116,
+     "netEstSol": -2.59881,
+     "netEstPctOfLotPerPosition": -26.79,
+     "lotSol": 9.7,
+     "netEstPctPerSolCommitted": -26.79,
+     "winners": 1,
+     "medianHeldMin": 38,
+     "metered": 92,
+     "meteredLotSol": 9.2,
+     "meteredFeeEstSol": 0.38036,
+     "binFeeSol": 4.48354,
+     "binNetSol": 1.60187,
+     "binNetPctPerSolCommitted": 17.41,
+     "twinNetSol": -0.63111,
+     "twinNetPctPerSolCommitted": -6.86,
+     "binWinners": 47,
+     "byReason": {
+      "fee_rate_drop": 93,
+      "max_hold": 4
+     }
+    },
+    "scoutOnly": {
+     "closed": 183,
+     "invSol": -2.83645,
+     "costSol": 0.25471,
+     "feeEstSol": 0.14788,
+     "netEstSol": -2.94328,
+     "netEstPctOfLotPerPosition": -16.08,
+     "lotSol": 18.3,
+     "netEstPctPerSolCommitted": -16.08,
+     "winners": 0,
+     "medianHeldMin": 30,
+     "metered": 171,
+     "meteredLotSol": 17.1,
+     "meteredFeeEstSol": 0.14114,
+     "binFeeSol": 3.53438,
+     "binNetSol": 0.72737,
+     "binNetPctPerSolCommitted": 4.25,
+     "twinNetSol": -0.73347,
+     "twinNetPctPerSolCommitted": -4.29,
+     "binWinners": 57,
+     "byReason": {
+      "fee_rate_drop": 177,
+      "max_hold": 6
+     }
+    }
+   }
+  },
+  "scout-v1x": {
+   "decisions": 2881,
+   "opened": 277,
+   "closed": 274,
+   "invSol": -14.29442,
+   "costSol": 0.40736,
+   "feeEstSol": 1.48102,
+   "netEstSol": -13.22076,
+   "netEstPctOfLotPerPosition": -48.25,
+   "lotSol": 63,
+   "netEstPctPerSolCommitted": -20.99,
+   "winners": 5,
+   "medianHeldMin": 30.3,
+   "metered": 263,
+   "meteredLotSol": 60.5,
+   "meteredFeeEstSol": 1.47133,
+   "binFeeSol": 19.9693,
+   "binNetSol": 5.91396,
+   "binNetPctPerSolCommitted": 9.78,
+   "twinNetSol": -3.36749,
+   "twinNetPctPerSolCommitted": -5.57,
+   "binWinners": 116,
+   "byReason": {
+    "fee_rate_drop": 263,
+    "max_hold": 11
+   },
+   "byLeader": {
+    "inLeaderPool": {
+     "closed": 93,
+     "invSol": -7.46182,
+     "costSol": 0.1519,
+     "feeEstSol": 1.11994,
+     "netEstSol": -6.49377,
+     "netEstPctOfLotPerPosition": -69.83,
+     "lotSol": 23.3,
+     "netEstPctPerSolCommitted": -27.87,
+     "winners": 1,
+     "medianHeldMin": 40,
+     "metered": 91,
+     "meteredLotSol": 22.8,
+     "meteredFeeEstSol": 1.11924,
+     "binFeeSol": 11.73406,
+     "binNetSol": 4.25321,
+     "binNetPctPerSolCommitted": 18.65,
+     "twinNetSol": -1.34014,
+     "twinNetPctPerSolCommitted": -5.88,
+     "binWinners": 47,
+     "byReason": {
+      "fee_rate_drop": 88,
+      "max_hold": 5
+     }
+    },
+    "scoutOnly": {
+     "closed": 181,
+     "invSol": -6.8326,
+     "costSol": 0.25546,
+     "feeEstSol": 0.36107,
+     "netEstSol": -6.72699,
+     "netEstPctOfLotPerPosition": -37.17,
+     "lotSol": 39.7,
+     "netEstPctPerSolCommitted": -16.94,
+     "winners": 4,
+     "medianHeldMin": 30,
+     "metered": 172,
+     "meteredLotSol": 37.7,
+     "meteredFeeEstSol": 0.3521,
+     "binFeeSol": 8.23524,
+     "binNetSol": 1.66075,
+     "binNetPctPerSolCommitted": 4.41,
+     "twinNetSol": -2.02735,
+     "twinNetPctPerSolCommitted": -5.38,
+     "binWinners": 69,
+     "byReason": {
+      "fee_rate_drop": 175,
+      "max_hold": 6
+     }
+    }
+   }
+  }
+ }
+}
