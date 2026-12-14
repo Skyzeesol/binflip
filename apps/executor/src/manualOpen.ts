@@ -122,8 +122,12 @@ export function startManualOpen(p: {
       feeMode: j.feeMode,
       compoundMinutes: j.feeMode === "hold" ? null : (j.compoundMinutes ?? 60),
       managementParams:
-        j.flipThresholdBps || j.reshapeBins
-          ? { ...(j.flipThresholdBps ? { flipThresholdBps: j.flipThresholdBps } : {}), ...(j.reshapeBins ? { reshapeBins: j.reshapeBins } : {}) }
+        j.flipThresholdBps || j.reshapeBins || j.sellStyle
+          ? {
+              ...(j.flipThresholdBps ? { flipThresholdBps: j.flipThresholdBps } : {}),
+              ...(j.reshapeBins ? { reshapeBins: j.reshapeBins } : {}),
+              ...(j.sellStyle ? { sellStyle: j.sellStyle } : {}),
+            }
           : null,
       takeProfitBps: exitBps(j.takeProfitBps),
       stopLossBps: exitBps(j.stopLossBps),

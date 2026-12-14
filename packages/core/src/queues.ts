@@ -92,6 +92,8 @@ export interface OpenJob {
   flipThresholdBps?: number;
   /** Precision Hybrid: bins the price may move before a reshape (1–51). */
   reshapeBins?: number;
+  /** Where flipped token goes back in (core SellStyle). */
+  sellStyle?: "above_price" | "ladder" | "stack_to_entry" | "stretch_past_entry";
   /** compound = claim and add back; sell = claim and sell to SOL; hold = leave fees in the position. */
   feeMode: "compound" | "sell" | "hold";
   compoundMinutes?: number;

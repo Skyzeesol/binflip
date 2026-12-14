@@ -246,6 +246,7 @@ export function registerPools(app: FastifyInstance<any, any, any, any>, db: Db, 
     managementMode: z.enum(["mirror", "staged_flip", "bottom_flip", "precision_hybrid"]).default("staged_flip"),
     flipThresholdPct: z.number().min(1).max(90).optional(),
     reshapeBins: z.number().int().min(1).max(51).optional(),
+    sellStyle: z.enum(["above_price", "ladder", "stack_to_entry", "stretch_past_entry"]).optional(),
     feeMode: z.enum(["compound", "sell", "hold"]).default("compound"),
     compoundMinutes: z.number().int().min(5).max(10_080).optional(),
     takeProfitPct: z.number().min(0.1).max(10_000).nullable().optional(),
@@ -279,6 +280,7 @@ export function toOpenJob(
     managementMode: "mirror" | "staged_flip" | "bottom_flip" | "precision_hybrid";
     flipThresholdPct?: number;
     reshapeBins?: number;
+    sellStyle?: "above_price" | "ladder" | "stack_to_entry" | "stretch_past_entry";
     feeMode: "compound" | "sell" | "hold";
     compoundMinutes?: number;
     takeProfitPct?: number | null;
@@ -305,6 +307,7 @@ export function toOpenJob(
     managementMode: b.managementMode,
     ...(b.flipThresholdPct ? { flipThresholdBps: Math.round(b.flipThresholdPct * 100) } : {}),
     ...(b.reshapeBins ? { reshapeBins: b.reshapeBins } : {}),
+    ...(b.sellStyle && b.sellStyle !== "above_price" ? { sellStyle: b.sellStyle } : {}),
     feeMode: b.feeMode,
     ...(b.compoundMinutes ? { compoundMinutes: b.compoundMinutes } : {}),
     takeProfitBps: bps(b.takeProfitPct),

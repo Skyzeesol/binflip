@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { schema } from "@binflip/db";
-import { reshapeBinsFrom } from "@binflip/core";
+import { flipParamsFrom, reshapeBinsFrom } from "@binflip/core";
 
 /**
  * The copy dialog's 6 steps in UI units (%, SOL). The DB stores bps and
@@ -76,6 +76,7 @@ export const CopySettingsDto = z.object({
       mode: z.enum(["mirror", "staged_flip", "bottom_flip", "precision_hybrid"]),
       flipThresholdPct: pct.min(1).max(90),
       reshapeBins: z.number().int().min(1).max(51),
+      sellStyle: z.enum(["above_price", "ladder", "stack_to_entry", "stretch_past_entry"]),
       compoundMinutes: opt(z.number().int().min(5).max(7 * 24 * 60)),
       convertFeesToSol: z.boolean(),
     })
@@ -136,11 +137,12 @@ export function toRow(d: CopySettingsDto, currentParams: Record<string, unknown>
   const m = d.management;
   if (m) {
     if (m.mode) p.managementMode = m.mode;
-    if (m.flipThresholdPct !== undefined || m.reshapeBins !== undefined) {
+    if (m.flipThresholdPct !== undefined || m.reshapeBins !== undefined || m.sellStyle !== undefined) {
       p.managementParams = {
         ...currentParams,
         ...(m.flipThresholdPct !== undefined ? { flipThresholdBps: toBps(m.flipThresholdPct) } : {}),
         ...(m.reshapeBins !== undefined ? { reshapeBins: m.reshapeBins } : {}),
+        ...(m.sellStyle !== undefined ? { sellStyle: m.sellStyle } : {}),
       };
     }
     if (has(m, "compoundMinutes")) p.compoundIntervalMinutes = m.compoundMinutes ?? null;
@@ -184,6 +186,7 @@ export function fromRow(r: Row) {
       mode: r.managementMode,
       flipThresholdPct: (params.flipThresholdBps ?? 1000) / 100,
       reshapeBins: reshapeBinsFrom(params),
+      sellStyle: flipParamsFrom(params).sellStyle,
       compoundMinutes: r.compoundIntervalMinutes,
       convertFeesToSol: r.convertFeesToSol,
     },

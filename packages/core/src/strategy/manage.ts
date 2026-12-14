@@ -78,11 +78,32 @@ export interface FlipParams {
    * stays put, so as the price keeps falling more bins turn to token and the flip grows past it. Default 0.02 SOL.
    */
   minFlipLamports: number;
+  /** Where a down flip's token goes back in (see `askPlacement`). Default above_price (0 spread, as before). */
+  sellStyle: SellStyle;
 }
+
+/**
+ * Sell styles (Met Flipper's naming):
+ * - above_price: right above the current price (0 spread). Sells first on any bounce. Binflip's original behaviour.
+ * - ladder: each batch one flip step above the bins it was bought in: every batch sells at about a threshold's profit.
+ * - stack_to_entry: spread from right above the price up to the position's entry price.
+ * - stretch_past_entry: like stack, but reaching past entry by 25% of the range width (at most 70 bins). Wider = more rent.
+ */
+export type SellStyle = "above_price" | "ladder" | "stack_to_entry" | "stretch_past_entry";
+export const SELL_STYLES: SellStyle[] = ["above_price", "ladder", "stack_to_entry", "stretch_past_entry"];
+/** Asks wider than this would take many transactions and much rent. */
+export const MAX_ASK_BINS = 300;
 
 export const DEFAULT_MIN_FLIP_LAMPORTS = 20_000_000;
 
-export const DEFAULT_FLIP: FlipParams = { thresholdBps: 1000, askBins: null, askShape: "bid_ask", reshapeBins: DEFAULT_RESHAPE_BINS, minFlipLamports: DEFAULT_MIN_FLIP_LAMPORTS };
+export const DEFAULT_FLIP: FlipParams = {
+  thresholdBps: 1000,
+  askBins: null,
+  askShape: "bid_ask",
+  reshapeBins: DEFAULT_RESHAPE_BINS,
+  minFlipLamports: DEFAULT_MIN_FLIP_LAMPORTS,
+  sellStyle: "above_price",
+};
 
 /** Read flip params from copy_settings.management_params, falling back to defaults. */
 export function flipParamsFrom(p: Record<string, unknown> | null | undefined): FlipParams {
@@ -94,6 +115,7 @@ export function flipParamsFrom(p: Record<string, unknown> | null | undefined): F
     askShape: shape === "spot" || shape === "curve" || shape === "bid_ask" ? shape : DEFAULT_FLIP.askShape,
     reshapeBins: reshapeBinsFrom(p),
     minFlipLamports: Math.max(0, n(p?.minFlipLamports) ?? DEFAULT_MIN_FLIP_LAMPORTS),
+    sellStyle: SELL_STYLES.includes(p?.sellStyle as SellStyle) ? (p!.sellStyle as SellStyle) : DEFAULT_FLIP.sellStyle,
   };
 }
 
@@ -259,18 +281,55 @@ function tokenValue(bins: Bin[], s: ManagedPosition): number {
   return bins.reduce((sum, b) => sum + b.x, 0) * Math.pow(1 + s.binStep / 10_000, s.activeId);
 }
 
+/**
+ * Where a down flip's token goes: always strictly above the active bin (single-sided token), at least 10 bins
+ * wide, at most MAX_ASK_BINS. See `SellStyle`.
+ */
+export function askPlacement(
+  style: SellStyle,
+  a: { activeId: number; withdrawFrom: number; withdrawTo: number; entryId: number; rangeWidth: number; askBins: number | null; thresholdBins: number },
+): { from: number; to: number } {
+  const n = Math.max(10, a.askBins ?? a.withdrawTo - a.withdrawFrom + 1);
+  const lo = a.activeId + 1;
+  let from = lo;
+  let to = lo + n - 1;
+  if (style === "ladder") {
+    // The batch was bought in withdrawFrom..withdrawTo; one threshold above that is its sell zone.
+    from = Math.max(lo, a.withdrawFrom + a.thresholdBins);
+    to = Math.max(from + 9, a.withdrawTo + a.thresholdBins);
+  } else if (style === "stack_to_entry") {
+    to = Math.max(to, a.entryId);
+  } else if (style === "stretch_past_entry") {
+    to = Math.max(to, a.entryId + Math.min(70, Math.round(a.rangeWidth * 0.25)));
+  }
+  return { from, to: Math.min(to, from + MAX_ASK_BINS - 1) };
+}
+
+/** The decided ask moved up so it starts above the price NOW (the price may have moved since the decision). */
+export function askAbove(ask: { from: number; to: number }, activeId: number): { from: number; to: number } {
+  const shift = Math.max(0, activeId + 1 - ask.from);
+  return { from: ask.from + shift, to: ask.to + shift };
+}
+
 function flipDecision(kind: "staged" | "bottom", s: ManagedPosition, tokenBins: Bin[], flip: FlipParams, ref: number, pnl: number, valueY: number): Decision {
   const from = tokenBins[0]!.id;
   const to = tokenBins[tokenBins.length - 1]!.id;
-  const n = Math.max(10, flip.askBins ?? tokenBins.length);
+  const ask = askPlacement(flip.sellStyle, {
+    activeId: s.activeId,
+    withdrawFrom: from,
+    withdrawTo: to,
+    entryId: s.entryActiveId,
+    rangeWidth: s.upperBinId - s.lowerBinId + 1,
+    askBins: flip.askBins,
+    thresholdBins: binsForDrop(flip.thresholdBps, s.binStep),
+  });
   return {
     do: "flip",
     kind,
     side: "x",
     withdraw: { from, to },
     tokenAmount: tokenBins.reduce((sum, b) => sum + b.x, 0),
-    // 0 spread: start right above the active bin and go up.
-    ask: { from: s.activeId + 1, to: s.activeId + n, shape: flip.askShape },
+    ask: { ...ask, shape: flip.askShape },
     dropBps: Math.round((1 - Math.pow(1 + s.binStep / 10_000, s.activeId - ref)) * 10_000),
     pnlBps: pnl,
     valueY,

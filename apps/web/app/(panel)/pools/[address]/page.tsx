@@ -8,7 +8,7 @@ import type { Account, Prefs } from "@/lib/types";
 import { Amount, compact } from "@/components/Num";
 import { CandleChart } from "@/components/pools/Candles";
 import { closedAt } from "@/components/portfolio/Positions";
-import { short } from "@/lib/format";
+import { SELL_STYLES, short, type SellStyle } from "@/lib/format";
 import type { PoolRow } from "../page";
 
 interface PoolPage {
@@ -149,6 +149,7 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
   const [mode, setMode] = useState<"mirror" | "staged_flip" | "bottom_flip" | "precision_hybrid">("staged_flip");
   const [reshape, setReshape] = useState("12");
   const [flip, setFlip] = useState("10");
+  const [sellStyle, setSellStyle] = useState<SellStyle>("above_price");
   const [feeMode, setFeeMode] = useState<"compound" | "sell" | "hold">("compound");
   const [interval, setInterval_] = useState("60");
   const [tp, setTp] = useState("");
@@ -212,6 +213,7 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         strategy,
         managementMode: mode,
         flipThresholdPct: mode === "staged_flip" ? Number(flip) : undefined,
+        sellStyle: mode === "staged_flip" || mode === "bottom_flip" ? sellStyle : undefined,
         reshapeBins: mode === "precision_hybrid" ? Math.min(51, Math.max(1, Math.round(Number(reshape) || 12))) : undefined,
         feeMode,
         compoundMinutes: feeMode === "hold" ? undefined : Number(interval),
@@ -284,6 +286,11 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         </label>
       )}
       {dlmm && mode === "staged_flip" && <label className="field small">Flip threshold (%)<input type="number" min={1} value={flip} onChange={(e) => setFlip(e.target.value)} /></label>}
+      {dlmm && (mode === "staged_flip" || mode === "bottom_flip") && (
+        <label className="field small">Sell style<select value={sellStyle} onChange={(e) => setSellStyle(e.target.value as SellStyle)}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+          <span className="hint">{SELL_STYLES.find((x) => x.id === sellStyle)?.hint}</span>
+        </label>
+      )}
       {dlmm && mode === "precision_hybrid" && (
         <label className="field small">Reshape bins<input type="number" min={1} max={51} value={reshape} onChange={(e) => setReshape(e.target.value)} />
           <span className="hint">Fiyat bu kadar bin kayınca likidite yeni fiyatın etrafına %50 Spot + %50 Bid-Ask olarak tek işlemle yeniden dağıtılır. İlk açılış seçtiğin stratejiyle yapılır.</span>

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, patch, post } from "@/lib/api";
-import { MODE_TR } from "@/lib/format";
+import { MODE_TR, SELL_STYLES, type SellStyle } from "@/lib/format";
 import type { CopySettings, Leader, ManagementMode, Strategy } from "@/lib/types";
 
 /** LP Agent's defaults for a new copy, plus ours for step 6. */
@@ -61,7 +61,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
     .join(" · ") || "Sadece liderle çık";
   const copySum = `DLMM: ${s.copy.dlmmStrategies.length === 4 ? "hepsi" : s.copy.dlmmStrategies.join(", ") || "hiçbiri"}${s.copy.dammV2 ? " · DAMM V2" : ""}`;
   const protSum = [s.protection.memeProtection ? "Meme koruması" : null, s.protection.smartTokenRetention ? `Token tutma ${s.protection.strHoldSeconds} sn` : null].filter(Boolean).join(" · ") || "Kapalı";
-  const mgmtSum = `${MODE_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.compoundMinutes ? ` · compound ${s.management.compoundMinutes} dk` : ""}`;
+  const mgmtSum = `${MODE_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.sellStyle && s.management.sellStyle !== "above_price" ? ` · ${SELL_STYLES.find((x) => x.id === s.management.sellStyle)?.name}` : ""}${s.management.compoundMinutes ? ` · compound ${s.management.compoundMinutes} dk` : ""}`;
 
   const steps = [
     { title: "Sizing", sum: sizeSum },
@@ -201,6 +201,9 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
                 ))}
                 {s.management.mode === "staged_flip" && (
                   <label className="field">Flip threshold (%)<input type="number" min={1} max={90} step="0.5" value={s.management.flipThresholdPct} onChange={(e) => set("management", { flipThresholdPct: Number(e.target.value) })} /><span className="hint">Varsayılan %10. Bin step 100'de %10 ≈ 11 bin, bin step 20'de ≈ 53 bin.</span></label>
+                )}
+                {(s.management.mode === "staged_flip" || s.management.mode === "bottom_flip") && (
+                  <label className="field">Sell style<select value={s.management.sellStyle ?? "above_price"} onChange={(e) => set("management", { sellStyle: e.target.value as SellStyle })}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><span className="hint">{SELL_STYLES.find((x) => x.id === (s.management.sellStyle ?? "above_price"))?.hint}</span></label>
                 )}
                 {s.management.mode === "precision_hybrid" && (
                   <label className="field">Reshape bins<input type="number" min={1} max={51} step={1} value={s.management.reshapeBins ?? 12} onChange={(e) => set("management", { reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} /><span className="hint">1–51, varsayılan 12. Küçük değer fiyatı daha sıkı takip eder ama daha çok işlem ücreti demek. Aralık 160 bin'den genişse reshape yapılmaz (tek işleme sığmaz).</span></label>

@@ -3,6 +3,11 @@ import { applyMove, distribute } from "./bins.js";
 import { compoundCostLamports, shouldCompound } from "./compound.js";
 import {
   advanceExitState,
+  askAbove,
+  askPlacement,
+  flipParamsFrom,
+  MAX_ASK_BINS,
+  SELL_STYLES,
   decide,
   DEFAULT_FLIP,
   EMPTY_EXIT_STATE,
@@ -140,5 +145,43 @@ describe("compound cost guard", () => {
     expect(shouldCompound({ ...base, feeY: 2_000_000n, widthBins: 70 }).do).toBe("compound");
     expect(shouldCompound({ ...base, feeY: 2_000_000n, widthBins: 348 })).toMatchObject({ do: "wait", reason: "below_min" });
     expect(shouldCompound({ ...base, feeY: 4_000_000n, widthBins: 348 }).do).toBe("compound");
+  });
+});
+
+describe("sell styles", () => {
+  const a = { activeId: -15, withdrawFrom: -14, withdrawTo: 0, entryId: 0, rangeWidth: 69, askBins: null, thresholdBins: 11 };
+
+  it("above price: right above the active bin, as wide as withdrawn (min 10) — the old behaviour", () => {
+    expect(askPlacement("above_price", a)).toEqual({ from: -14, to: 0 });
+    expect(askPlacement("above_price", { ...a, withdrawFrom: -14, withdrawTo: -12 })).toEqual({ from: -14, to: -5 });
+  });
+
+  it("ladder: one flip step above where the batch was bought", () => {
+    expect(askPlacement("ladder", a)).toEqual({ from: -3, to: 11 });
+  });
+
+  it("stack to entry reaches the entry; stretch goes 25% of the range (≤ 70 bins) past it", () => {
+    expect(askPlacement("stack_to_entry", { ...a, withdrawTo: -10 })).toEqual({ from: -14, to: 0 });
+    expect(askPlacement("stretch_past_entry", a)).toEqual({ from: -14, to: 17 });
+    expect(askPlacement("stretch_past_entry", { ...a, rangeWidth: 1000 }).to).toBe(70);
+  });
+
+  it("always strictly above the price, never wider than the cap; a later price moves it up", () => {
+    for (const st of SELL_STYLES) {
+      const r = askPlacement(st, { ...a, withdrawFrom: -400, withdrawTo: 0, rangeWidth: 2000 });
+      expect(r.from).toBeGreaterThan(a.activeId);
+      expect(r.to - r.from + 1).toBeLessThanOrEqual(MAX_ASK_BINS);
+    }
+    expect(askAbove({ from: -14, to: 0 }, -10)).toEqual({ from: -9, to: 5 });
+    expect(askAbove({ from: -14, to: 0 }, -20)).toEqual({ from: -14, to: 0 });
+  });
+
+  it("the decision carries the style's ask; dry-run applies it", () => {
+    const s = pos();
+    const down = { ...s, bins: applyMove(s.bins, 0, -15, 100), activeId: -15 };
+    const d = decide(down, "staged_flip", { takeProfitBps: null, stopLossBps: null, trailingStopBps: null }, { ...DEFAULT_FLIP, sellStyle: "stack_to_entry" });
+    expect(d.do === "flip" && d.ask.to).toBe(0);
+    expect(flipParamsFrom({ sellStyle: "ladder" }).sellStyle).toBe("ladder");
+    expect(flipParamsFrom({ sellStyle: "nope" }).sellStyle).toBe("above_price");
   });
 });

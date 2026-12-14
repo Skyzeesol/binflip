@@ -67,6 +67,15 @@ export const REASONS: Record<string, string> = {
 };
 export const reasonTr = (r: string | null) => (r ? (REASONS[r] ?? r) : "—");
 
+export type SellStyle = "above_price" | "ladder" | "stack_to_entry" | "stretch_past_entry";
+/** Sell styles: where a down flip puts the token it bought (name, then a Turkish hint). */
+export const SELL_STYLES: Array<{ id: SellStyle; name: string; hint: string }> = [
+  { id: "above_price", name: "Above price", hint: "Token fiyatın hemen üstüne konur (0 spread). İlk tepkide satılır; Binflip'in varsayılanı." },
+  { id: "ladder", name: "Ladder", hint: "Her parti, alındığı bin'lerin bir flip eşiği üstüne konur: her satış yaklaşık eşik kadar kârla olur, ama daha büyük bir tepki ister." },
+  { id: "stack_to_entry", name: "Stack to entry", hint: "Token fiyatın üstünden pozisyonun giriş fiyatına kadar yayılır. Toparlanma yolunda kademeli satar." },
+  { id: "stretch_past_entry", name: "Stretch past entry", hint: "Girişin de ötesine, aralık genişliğinin %25'i kadar (en fazla 70 bin) uzanır. Daha geniş = daha çok rent (iade edilir) ve işlem." },
+];
+
 export const MODE_TR: Record<string, string> = {
   mirror: "Mirror only",
   staged_flip: "Staged Flip",

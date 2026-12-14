@@ -635,3 +635,13 @@ Kullanıcı Met Flipper'i (metflipper.xyz) inceletti, önerilen 1. grubu istedi.
 - **Compound maliyet tabanı:** fee'ler, taşıma maliyetinin 10 katından azsa compound yok. Maliyet = 70 bin'lik parça başına 3 işlem × (5000 + öncelik ücreti × 400k CU). 0,02 SOL tabanıyla şu an sadece çok geniş pozisyonlarda ve düşük `COMPOUND_MIN_LAMPORTS` ile fark eder.
 - Arayüz: Copy diyaloğu (Exit Rules), pozisyon TP/SL penceresi (kurulu SL'nin dibi ve aralık üstü saati görünür), Ayarlar → kendi pozisyonlarım, havuz paneli. Telegram `/pozlar` kuralları ve kurulu SL'yi gösterir. CLI: `--bounce 3 --hard-stop 30 --oor-above 60`.
 - Met Flipper'in "150 binden geniş pozisyonda compound yok" kuralı alınmadı: onların compound'u tek `rebalance_liquidity`, bizimki parçalı; maliyet tabanı aynı işi görüyor.
+
+## 40. Satış stilleri (14 Aralık 2026, Met Flipper'den)
+
+Aşağı flip'te (kademeli ve dipte) token'ın nereye konacağı: `management_params.sellStyle` (kopya ayarı, kendi pozisyonlarım, havuz paneli; Telegram varsayılanı kullanır). Core `askPlacement`:
+- **Above price** (varsayılan, eski davranış): fiyatın hemen üstü, çekilen kadar geniş (en az 10 bin).
+- **Ladder:** parti, alındığı bin'lerin bir flip eşiği (bin cinsinden) üstüne. Her satış ≈ eşik kadar kârla, ama daha büyük tepki ister.
+- **Stack to entry:** fiyatın üstünden girişe (`entry_active_bin_id`) kadar.
+- **Stretch past entry:** girişin ötesine, aralık genişliğinin %25'i (en fazla 70 bin).
+- Her stil fiyatın kesin üstünde, en fazla 300 bin (`MAX_ASK_BINS`). Canlıda executor kararın aralığını kullanır; fiyat o arada aralığa girdiyse aralık yukarı kaydırılır (`askAbove`). Eski ilerleme kayıtları (ask yok) eski yolla eklenir.
+- Mainnet simülasyonu (bot cüzdanının gerçek pozisyonu, imza kontrolü kapalı): above price 614k CU, aralığın 11 bin üstünden boşluklu ladder 429k CU, aralığın 70 bin ötesine stretch 746k CU (ekleme 2 işleme bölündü). SDK aradaki boşluğu pozisyonu genişleterek kapatıyor; genişleyen bin'lerin rent'i iade edilir.

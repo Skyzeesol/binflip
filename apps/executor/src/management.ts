@@ -9,6 +9,7 @@ import {
   feesTakenOutLamports,
   readLivePosition,
   NO_EXITS,
+  askAbove,
   closeReasonTr,
   advanceExitState,
   exitRulesOf,
@@ -237,9 +238,11 @@ export function startManagement(p: {
           if (hi < lo) [lo, hi] = [px - width, px - 1];
           return builder.add({ pool: pos.pool, position: pos.ourPosition!, lowerBinId: lo, upperBinId: hi, amountSol: amount, strategy: "bid_ask", slippagePct: 1 });
         }
-        // Down flip: same width as decided (= bins withdrawn, min 10); the ask range starts right above the CURRENT price.
+        // Down flip: the decided ask (sell style), moved up if the price has risen into it since; always above the
+        // CURRENT price. Older progress rows without an ask: as before, right above the price, as wide as withdrawn.
         const n = flip.askBins ?? Math.max(10, w ? w.to - w.from + 1 : 10);
-        return builder.addToken({ pool: pos.pool, position: pos.ourPosition!, fromBinId: px + 1, toBinId: px + n, amount, strategy: flip.askShape, slippagePct: 1 });
+        const ask = w?.ask ? askAbove(w.ask, px) : { from: px + 1, to: px + n };
+        return builder.addToken({ pool: pos.pool, position: pos.ourPosition!, fromBinId: ask.from, toBinId: ask.to, amount, strategy: flip.askShape, slippagePct: 1 });
       },
       send: (tx, extra, onSig) => sender.send(tx as never, extra as never, opts(onSig)).then(() => undefined),
       now: () => Date.now(),

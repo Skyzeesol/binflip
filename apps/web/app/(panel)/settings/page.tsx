@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, patch, post, put } from "@/lib/api";
-import { MODE_TR, short } from "@/lib/format";
+import { MODE_TR, SELL_STYLES, short, type SellStyle } from "@/lib/format";
 import { setSounds, soundsOn } from "@/lib/sound";
 import type { Account, ManagementMode, Me, Prefs, Risk } from "@/lib/types";
 
@@ -10,6 +10,7 @@ interface Manual {
   enabled: boolean;
   mode: ManagementMode;
   flipThresholdPct: number;
+  sellStyle?: SellStyle;
   reshapeBins: number;
   takeProfitPct: number | null;
   stopLossPct: number | null;
@@ -170,6 +171,7 @@ export default function SettingsPage() {
             <div className="row">
               <label className="field">Management mode<select value={manual.mode} onChange={(e) => m("mode", e.target.value)}>{(["mirror", "staged_flip", "bottom_flip", "precision_hybrid"] as const).map((x) => <option key={x} value={x}>{MODE_TR[x]}</option>)}</select></label>
               <label className="field">Flip threshold (%)<input type="number" min={1} max={90} step="0.5" value={manual.flipThresholdPct} onChange={(e) => m("flipThresholdPct", Number(e.target.value))} /></label>
+              {(manual.mode === "staged_flip" || manual.mode === "bottom_flip") && <label className="field">Sell style<select value={manual.sellStyle ?? "above_price"} onChange={(e) => m("sellStyle", e.target.value)}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><span className="hint">{SELL_STYLES.find((x) => x.id === (manual.sellStyle ?? "above_price"))?.hint}</span></label>}
               {manual.mode === "precision_hybrid" && <label className="field">Reshape bins<input type="number" min={1} max={51} value={manual.reshapeBins ?? 12} onChange={(e) => m("reshapeBins", Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))))} /></label>}
               <label className="field">Take profit (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.takeProfitPct)} onChange={(e) => m("takeProfitPct", num(e.target.value))} /><span className="hint">0 ya da boş = kapalı.</span></label>
               <label className="field">Stop loss (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.stopLossPct)} onChange={(e) => m("stopLossPct", num(e.target.value))} /></label>
