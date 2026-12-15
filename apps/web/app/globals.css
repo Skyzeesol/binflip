@@ -100,6 +100,7 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size:
 .badge-pos { background: var(--pos-soft); color: var(--pos); }
 .badge-neg { background: var(--neg-soft); color: var(--neg); }
 .badge-accent { background: var(--accent-soft); color: var(--accent); }
+.badge-warn { background: var(--warn-soft); color: var(--warn); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
 .pos { color: var(--pos); }
 .neg { color: var(--neg); }

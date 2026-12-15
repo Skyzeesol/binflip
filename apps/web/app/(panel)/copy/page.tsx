@@ -138,9 +138,21 @@ function Wallets({ leaders, reload, onEdit }: { leaders: Leader[]; reload: () =>
                           {z.management.mode !== "mirror" && <div><span className="badge badge-accent">{MODE_TR[z.management.mode]}{z.management.mode === "staged_flip" ? ` %${z.management.flipThresholdPct}` : ""}</span></div>}
                         </td>
                         <td className={exit ? "" : "muted"}>{exit || "Off"}</td>
-                        <td className="num">{l.positions || "-"}</td>
+                        <td className="num">
+                          {l.positions || "-"}
+                          {l.closed7d > 0 && (
+                            <div className="small muted" title={`Son 7 gün: ${l.closed7d} kapanan kopya, ortalama ${l.avgHoldMinutes7d?.toFixed(0)} dk tutuldu, işlemlerimiz ${l.feesPaid7dSol.toFixed(4)} SOL ağ ücreti ödedi (swap kayıpları hariç).`}>
+                              7D: {l.closed7d} · ~{l.avgHoldMinutes7d! < 60 ? `${l.avgHoldMinutes7d!.toFixed(0)}dk` : `${(l.avgHoldMinutes7d! / 60).toFixed(1)}s`}
+                            </div>
+                          )}
+                          {l.highFrequency && (
+                            <div><span className="badge badge-warn" title="Kopyalar ortalama 18 dakikadan kısa tutuluyor. Her açılış ve kapanışta ağ ücreti, swap ve rent maliyeti ödenir; küçük boyutlarda fee geliri bunu karşılamayabilir.">High-frequency</span></div>
+                          )}
+                        </td>
                         <td className="num">{ago(l.lastActivity)}</td>
-                        <td className={`num ${l.pnlSol >= 0.005 ? "pos" : l.pnlSol <= -0.005 ? "neg" : ""}`}>{Math.abs(l.pnlSol) < 0.005 ? "0.00" : l.pnlSol.toFixed(2)} SOL</td>
+                        <td className={`num ${l.pnlSol >= 0.005 ? "pos" : l.pnlSol <= -0.005 ? "neg" : ""}`} title={l.pnlMissing ? `${l.pnlMissing} kopyanın PnL'i bilinmiyor (toplama dahil değil).` : undefined}>
+                          {Math.abs(l.pnlSol) < 0.005 ? "0.00" : l.pnlSol.toFixed(2)} SOL{l.pnlMissing ? " *" : ""}
+                        </td>
                         <td onClick={(e) => e.stopPropagation()}>
                           <button className={`switch ${l.status === "active" ? "on" : ""}`} onClick={() => toggle(l)} aria-label="Kopyalamayı aç/kapat" />
                         </td>

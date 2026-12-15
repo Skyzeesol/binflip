@@ -25,6 +25,12 @@ export interface Leader {
   settings: CopySettings;
   positions: number;
   pnlSol: number;
+  /** Copies whose PnL is unknown (not in pnlSol). */
+  pnlMissing: number;
+  closed7d: number;
+  avgHoldMinutes7d: number | null;
+  feesPaid7dSol: number;
+  highFrequency: boolean;
   lastActivity: string | null;
 }
 

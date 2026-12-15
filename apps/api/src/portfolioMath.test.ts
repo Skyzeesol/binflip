@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bucketOf, history, positionMetrics, rangeVsPrice, summarize, accountTotals, chainSummary } from "./portfolioMath.js";
+import { bucketOf, history, positionMetrics, rangeVsPrice, summarize, accountTotals, chainSummary, copyStats } from "./portfolioMath.js";
 
 describe("portfolio math (LP Agent definitions)", () => {
   const now = new Date("2026-11-23T12:00:00Z");
@@ -141,5 +141,43 @@ describe("calendar month rows", () => {
     expect(nov.best).toMatchObject({ day: "2026-11-02" });
     expect(nov.best!.pnl).toBeCloseTo(0.15);
     expect(nov.worst).toMatchObject({ day: "2026-11-10", pnl: -0.3 });
+  });
+});
+
+describe("copyStats", () => {
+  const now = new Date("2026-12-15T12:00:00Z");
+  const row = (o: Partial<import("./portfolioMath.js").PositionRowLike>): import("./portfolioMath.js").PositionRowLike => ({
+    state: "CLOSED",
+    depositedSol: 321_300_000n,
+    currentValueSol: "0.32",
+    claimedFeeSol: "0",
+    compoundedFeeSol: "0",
+    unclaimedFeeSol: "0",
+    withdrawnSol: "0",
+    openedAt: new Date("2026-12-15T06:00:00Z"),
+    createdAt: new Date("2026-12-15T06:00:00Z"),
+    closedAt: new Date("2026-12-15T06:05:00Z"),
+    ledger: null,
+    ...o,
+  });
+  it("short holds over the week mark the leader High-frequency; the ledger decides PnL", () => {
+    const L = (inS: number, out: number) => ({ in: inS * 1e9, out: out * 1e9, fee: 0, at: new Date("2026-12-15T07:00:00Z").getTime() });
+    const s = copyStats([row({ ledger: L(0.3213, 0.3203) }), row({ ledger: L(0.3213, 0.3193) }), row({ ledger: L(0.3213, 0.3223) })], 45_000, now);
+    expect(s.closed7d).toBe(3);
+    expect(s.avgHoldMinutes7d).toBeCloseTo(5, 6);
+    expect(s.highFrequency).toBe(true);
+    expect(s.pnlSol).toBeCloseTo(-0.002, 9);
+    expect(s.feesPaid7dSol).toBeCloseTo(0.000045, 12);
+  });
+  it("unknown PnL is counted apart; unfunded closed copies are not trades; long holds are not High-frequency", () => {
+    const s = copyStats(
+      [row({ withdrawnSol: null }), row({ depositedSol: 0n, currentValueSol: null }), row({ closedAt: new Date("2026-12-15T09:00:00Z"), currentValueSol: "0.33" })],
+      0,
+      now,
+    );
+    expect(s.pnlMissing).toBe(1);
+    expect(s.closed7d).toBe(2);
+    expect(s.highFrequency).toBe(false);
+    expect(s.pnlSol).toBeCloseTo(0.0087, 9);
   });
 });

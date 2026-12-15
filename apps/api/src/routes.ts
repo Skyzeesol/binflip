@@ -8,6 +8,7 @@ import { LoginGuard, NonceStore, SESSION_TTL_MS, allowedOrigin, loginMessage, si
 import { CopySettingsDto, fromRow, hardStopDeepEnough, toRow } from "./settings.js";
 import { Insights } from "./insights.js";
 import { registerPortfolio } from "./portfolio.js";
+import { copyStats } from "./portfolioMath.js";
 import { registerWallets } from "./wallets.js";
 import { registerPools } from "./pools.js";
 import { registerDiscover } from "./discover.js";
@@ -145,21 +146,25 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
       .innerJoin(schema.copySettings, eq(schema.copySettings.leaderId, schema.leaders.id))
       .where(eq(schema.leaders.userId, uid))
       .orderBy(schema.leaders.createdAt);
-    const stats = await db
-      .select({
-        leaderId: schema.positions.leaderId,
-        positions: sql<number>`count(*)::int`,
-        pnl: sql<string>`coalesce(sum(coalesce(${schema.positions.currentValueSol}, 0) - ${schema.positions.depositedSol}::numeric / 1e9) filter (where ${schema.positions.depositedSol} > 0 and ${schema.positions.currentValueSol} is not null), 0)`,
-      })
+    // Copies in the mode the stack runs in (a dry-run mirror is not a trade), PnL the Portfolio way.
+    const copies = await db
+      .select()
       .from(schema.positions)
-      .where(eq(schema.positions.userId, uid))
+      .where(and(eq(schema.positions.userId, uid), eq(schema.positions.dryRun, config.mode !== "live"), sql`${schema.positions.leaderId} is not null`));
+    const fees = await db
+      .select({ leaderId: schema.positions.leaderId, lamports: sql<string>`coalesce(sum(${schema.txs.feeLamports}), 0)` })
+      .from(schema.txs)
+      .innerJoin(schema.positions, eq(schema.positions.id, schema.txs.positionId))
+      .where(and(eq(schema.txs.userId, uid), eq(schema.txs.dryRun, config.mode !== "live"), gte(schema.txs.createdAt, new Date(Date.now() - 7 * 86_400_000))))
       .groupBy(schema.positions.leaderId);
+    const byLeader = new Map<string, (typeof copies)[number][]>();
+    for (const p of copies) byLeader.set(p.leaderId!, [...(byLeader.get(p.leaderId!) ?? []), p]);
+    const feeOf = new Map(fees.map((f) => [f.leaderId, Number(f.lamports)]));
     const activity = await db
       .select({ leaderId: schema.leaderEvents.leaderId, last: sql<Date>`max(${schema.leaderEvents.createdAt})` })
       .from(schema.leaderEvents)
       .where(eq(schema.leaderEvents.userId, uid))
       .groupBy(schema.leaderEvents.leaderId);
-    const st = new Map(stats.map((s) => [s.leaderId, s]));
     const act = new Map(activity.map((a) => [a.leaderId, a.last]));
     return rows.map(({ leaders: l, copy_settings: c }) => ({
       id: l.id,
@@ -167,8 +172,8 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
       label: l.label,
       status: l.status,
       settings: fromRow(c),
-      positions: st.get(l.id)?.positions ?? 0,
-      pnlSol: Number(st.get(l.id)?.pnl ?? 0),
+      positions: byLeader.get(l.id)?.length ?? 0,
+      ...copyStats(byLeader.get(l.id) ?? [], feeOf.get(l.id) ?? 0),
       lastActivity: act.get(l.id) ?? null,
     }));
   });

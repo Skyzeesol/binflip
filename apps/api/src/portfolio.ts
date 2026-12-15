@@ -5,7 +5,7 @@ import { z } from "zod";
 import { Queue } from "bullmq";
 import { NOTIFICATION_KINDS, QUEUES, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
-import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary } from "./portfolioMath.js";
+import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary, rowLedger } from "./portfolioMath.js";
 import { MeteoraData, closedPool, num } from "./meteora.js";
 import { hardStopDeepEnough } from "./settings.js";
 
@@ -49,13 +49,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     return out;
   }
 
-  /** The chain ledger, once it covers the position's whole life (a closed one is synced after its close). */
-  function ledgerOf(p: Pos) {
-    const L = p.ledger;
-    if (!L) return null;
-    if (p.state === "CLOSED" && (!p.closedAt || L.at < p.closedAt.getTime())) return null;
-    return { in: L.in / 1e9, out: L.out / 1e9, fee: L.fee / 1e9 };
-  }
+  const ledgerOf = rowLedger;
 
   function view(p: Pos, label: string | null, tok: Map<string, TokenInfo>, now = new Date()) {
     const invested = Number(p.depositedSol) / 1e9;

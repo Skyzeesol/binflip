@@ -228,3 +228,83 @@ export function monthStats(closes: Array<{ at: Date; pnl: number | null; fee: nu
       return { ...m, winRate: m.known ? m.wins / m.known : null, best, worst };
     });
 }
+
+/** The DB columns `positionMetrics` reads (a `positions` row). */
+export interface PositionRowLike {
+  state: string;
+  depositedSol: bigint;
+  currentValueSol: string | null;
+  claimedFeeSol: string;
+  compoundedFeeSol: string;
+  unclaimedFeeSol: string | null;
+  withdrawnSol: string | null;
+  openedAt: Date | null;
+  createdAt: Date;
+  closedAt: Date | null;
+  ledger: { in: number; out: number; fee: number; at: number } | null;
+}
+
+const num = (v: string | null | undefined) => (v === null || v === undefined ? null : Number(v));
+
+/** The chain ledger, once it covers the position's whole life (a closed one is synced after its close). */
+export function rowLedger(p: Pick<PositionRowLike, "state" | "closedAt" | "ledger">) {
+  const L = p.ledger;
+  if (!L) return null;
+  if (p.state === "CLOSED" && (!p.closedAt || L.at < p.closedAt.getTime())) return null;
+  return { in: L.in / 1e9, out: L.out / 1e9, fee: L.fee / 1e9 };
+}
+
+export function rowMetrics(p: PositionRowLike, now = new Date()): PositionMetrics {
+  return positionMetrics(
+    {
+      invested: Number(p.depositedSol) / 1e9,
+      value: num(p.currentValueSol),
+      claimedFee: Number(p.claimedFeeSol),
+      compoundedFee: Number(p.compoundedFeeSol),
+      unclaimedFee: num(p.unclaimedFeeSol) ?? 0,
+      withdrawn: num(p.withdrawnSol),
+      openedAt: p.openedAt ?? p.createdAt,
+      closedAt: p.closedAt,
+      ledger: rowLedger(p),
+    },
+    now,
+  );
+}
+
+export interface CopyStats {
+  /** Σ PnL of copies with a known PnL (SOL); `pnlMissing` counts the rest. */
+  pnlSol: number;
+  pnlMissing: number;
+  /** Last 7 days: closed copies, their average hold, and the network fees our txs paid. */
+  closed7d: number;
+  avgHoldMinutes7d: number | null;
+  feesPaid7dSol: number;
+  /** LP Agent's High-frequency mark: copies held under 18 minutes on average (≥ 3 closes). */
+  highFrequency: boolean;
+}
+
+export const HIGH_FREQUENCY_MINUTES = 18;
+
+export function copyStats(rows: PositionRowLike[], feesPaid7dLamports: number, now = new Date()): CopyStats {
+  let pnlSol = 0;
+  let pnlMissing = 0;
+  const holds: number[] = [];
+  const weekAgo = now.getTime() - 7 * DAY;
+  for (const p of rows) {
+    const m = rowMetrics(p, now);
+    // A copy that never got funded is not a trade.
+    if (m.invested <= 0 && p.state === "CLOSED") continue;
+    if (m.pnl === null) pnlMissing++;
+    else pnlSol += m.pnl;
+    if (p.state === "CLOSED" && p.closedAt && p.closedAt.getTime() >= weekAgo && m.ageMs !== null) holds.push(m.ageMs / 60_000);
+  }
+  const avg = holds.length ? holds.reduce((a, b) => a + b, 0) / holds.length : null;
+  return {
+    pnlSol,
+    pnlMissing,
+    closed7d: holds.length,
+    avgHoldMinutes7d: avg,
+    feesPaid7dSol: feesPaid7dLamports / 1e9,
+    highFrequency: avg !== null && holds.length >= 3 && avg < HIGH_FREQUENCY_MINUTES,
+  };
+}
