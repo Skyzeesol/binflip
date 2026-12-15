@@ -661,3 +661,11 @@ Aşağı flip'te (kademeli ve dipte) token'ın nereye konacağı: `management_pa
 - **Discover filtreleri:** Min Volume 5M, Min Fee/TVL 1H, Min base fee, "New pool · older token" (havuz < 24 saat, token > 3 gün: bilinen token'a yeni likidite; satırda rozet), "Verisi eksik olanları da göster" (kapalıyken filtrelenen değeri bilinmeyen token gizlenir). Hazır ayarlar: Starter + kullanıcının kaydettikleri (tarayıcıda, `binflip.discoverPresets`).
 - **Havuz grafiğinde işlem işaretleri:** son 30 günün bu havuzdaki işlemleri mumların üstünde: E = açılış, F = flip, B = geri flip, + = compound, R = rebalance, TP / SL / C = kapanış (`chartMark`). Sadece onaylanmış (denemede planlanmış) işlemler; grafiğin zaman aralığı dışındakiler çizilmez.
 - **Alınmayanlar:** Pool Intel (kendi indeksleyicimiz gerekir), flip sonrası compound'un aynı rebalance'a katılması (zincir işi), Discord bildirimleri.
+
+## 44. İlk gece canlı verisinden düzeltmeler (15 Aralık 2026)
+
+Gece "küçükadam" kopyası 15+ aç/kapa döngüsü yaptı (pozisyonları 23 sn – 25 dk tutuyor), net ≈ −0,03 SOL; iki açılış yarıda kaldı (`partial_needs_review`) ve cüzdanda ≈ $10 satılmamış token kaldı.
+- **Zap artığı:** kopya ya da panel açılışı Jupiter ile token payını alıp sonra yatırma işleminde düşerse, alınan token cüzdanda kalıyordu (hiçbir çıkış onu ölçmüyor). Artık hata yolunda `bakiye − ilk zap öncesi bakiye` ölçülür ve swap-back kuyruğuna (`<anahtar>_zapleft`) verilir (`apps/executor/src/zap.ts`, testli).
+- **Yarım panel açılışı:** pozisyon hesabı oluşup yatırma düşerse kayıt `OPENING` + yatırılan 0 olarak yazılır ve 1 dk sonra boşsa kapatılıp rent geri alınır (kopyalardaki boş açılış kontrolüyle aynı).
+- **Günlük limit:** yarım kalan açılış/ekleme (`partial_needs_review`) harcamaya sayılır. Limit brüt sayar: aynı sermaye gün içinde tekrar açılırsa her açılış ayrı sayılır.
+- **Copy LP tablosu ve Analysis:** cüzdan bazlı PnL deneme ve canlıyı karıştırıyordu ve kapalı pozisyonda son değer − yatırılan kullanıyordu. Artık sadece çalışılan mod, PnL Portfolio ile aynı (`rowMetrics`, zincir defteri), bilinmeyen PnL ayrı sayılır (`*`). Tabloya son 7 gün: kapanan kopya, ortalama tutma süresi, ödenen ağ ücreti ve ortalama 18 dk altındaysa **High-frequency** rozeti (`copyStats`).

@@ -785,7 +785,8 @@ async function solSpentToday(db: Db, userId: string, dryRun: boolean): Promise<b
         // Only this mode's spending: dry-run "would do" amounts must not use up the live day's limit.
         eq(schema.txs.dryRun, dryRun),
         inArray(schema.txs.kind, ["open", "add"]),
-        inArray(schema.txs.status, ["planned", "simulated", "submitted", "confirmed"]),
+        // A half-sent open/add (failed after some txs landed) did spend: count it.
+        sql`(${schema.txs.status} in ('planned', 'simulated', 'submitted', 'confirmed') or ${schema.txs.reason} = 'partial_needs_review')`,
       ),
     );
   return BigInt(r?.spent ?? "0");
