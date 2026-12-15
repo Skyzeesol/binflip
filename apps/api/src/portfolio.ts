@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Queue } from "bullmq";
 import { NOTIFICATION_KINDS, QUEUES, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
+import bs58 from "bs58";
 import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary, rowLedger } from "./portfolioMath.js";
 import { MeteoraData, closedPool, num } from "./meteora.js";
 import { hardStopDeepEnough } from "./settings.js";
@@ -96,8 +97,41 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       .leftJoin(schema.leaders, eq(schema.leaders.id, schema.positions.leaderId))
       .where(and(eq(schema.positions.userId, userId), where))
       .orderBy(desc(schema.positions.createdAt));
+    await fillMints(all.map(({ p }) => p));
     // Closed without ever holding liquidity on chain (unfunded / failed open): not a position (LP Agent lists none).
     return all.filter(({ p }) => !(p.state === "CLOSED" && ledgerOf(p)?.in === 0));
+  }
+
+  /**
+   * Token mints are written by the manager on its first read of a position. A position it never read (closed
+   * quickly, or the manager was busy) had none, so the panel showed the pool address instead of the token.
+   * Read them from the DLMM pool account (token_x_mint @88, token_y_mint @120) and save them once.
+   */
+  const poolMints = new Map<string, { mintX: string; mintY: string }>();
+  async function fillMints(list: Pos[]) {
+    const missing = [...new Set(list.filter((p) => p.protocol === "dlmm" && (!p.mintX || !p.mintY) && !poolMints.has(p.pool)).map((p) => p.pool))].slice(0, 100);
+    if (missing.length) {
+      try {
+        const r = await rpc<{ value: Array<{ data: [string, string] } | null> }>("getMultipleAccounts", [missing, { encoding: "base64", dataSlice: { offset: 88, length: 64 }, commitment: "confirmed" }]);
+        for (const [i, acc] of r.value.entries()) {
+          if (!acc) continue;
+          const b = Buffer.from(acc.data[0], "base64");
+          if (b.length < 64) continue;
+          const mints = { mintX: bs58.encode(b.subarray(0, 32)), mintY: bs58.encode(b.subarray(32, 64)) };
+          poolMints.set(missing[i]!, mints);
+          await db
+            .update(schema.positions)
+            .set(mints)
+            .where(and(eq(schema.positions.pool, missing[i]!), sql`${schema.positions.mintX} is null`));
+        }
+      } catch {
+        // Unreadable now: the list still shows the pool address, next request tries again.
+      }
+    }
+    for (const p of list) {
+      const m = poolMints.get(p.pool);
+      if (m && (!p.mintX || !p.mintY)) Object.assign(p, m);
+    }
   }
 
   const Query = z.object({
