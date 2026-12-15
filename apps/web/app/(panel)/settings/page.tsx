@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PageSkeleton } from "@/components/ui";
 import { api, patch, post, put } from "@/lib/api";
 import { MODE_TR, SELL_STYLES, short, type SellStyle } from "@/lib/format";
 import { setSounds, soundsOn } from "@/lib/sound";
@@ -134,7 +135,7 @@ export default function SettingsPage() {
     }
   };
 
-  if (!risk || !manual || !me || !prefs) return <main className="page muted">Yükleniyor…</main>;
+  if (!risk || !manual || !me || !prefs) return <PageSkeleton cards={3} />;
   const r = (k: keyof Risk, v: unknown) => setRisk({ ...risk, [k]: v } as Risk);
   const m = (k: keyof Manual, v: unknown) => setManual({ ...manual, [k]: v } as Manual);
 

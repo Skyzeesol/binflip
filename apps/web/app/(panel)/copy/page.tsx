@@ -101,7 +101,7 @@ function Wallets({ leaders, reload, onEdit }: { leaders: Leader[]; reload: () =>
         <div className="card empty">Henüz kopyalanan cüzdan yok. Sağ üstten bir lider cüzdan ekleyin ya da Smart LP'den seçin.</div>
       ) : (
         <div className="card table-wrap">
-          <table className="cw-table">
+          <table className="cw-table table-cards">
             <thead>
               <tr>
                 <th>Wallet</th>
@@ -130,15 +130,15 @@ function Wallets({ leaders, reload, onEdit }: { leaders: Leader[]; reload: () =>
                             {short(l.address, 6)}
                             <button className="btn btn-sm btn-ghost" onClick={(e) => (e.stopPropagation(), navigator.clipboard.writeText(l.address))} aria-label="Adresi kopyala">⧉</button>
                           </div>
-                          {agent && <div className="mono muted small cw-agent">Agent: {agent.label}<br />{agent.publicKey}</div>}
+                          {agent && <div className="mono muted small cw-agent" title={agent.publicKey}>Agent: {agent.label} · {short(agent.publicKey)}</div>}
                         </td>
-                        <td>
+                        <td data-label="Copy size">
                           {size}
                           {z.sizing.maxPerTxSol ? <div className="small muted">işlem başına en fazla {z.sizing.maxPerTxSol} SOL</div> : null}
                           {z.management.mode !== "mirror" && <div><span className="badge badge-accent">{MODE_TR[z.management.mode]}{z.management.mode === "staged_flip" ? ` %${z.management.flipThresholdPct}` : ""}</span></div>}
                         </td>
-                        <td className={exit ? "" : "muted"}>{exit || "Off"}</td>
-                        <td className="num">
+                        <td data-label="Auto exit" className={exit ? "" : "muted"}>{exit || "Off"}</td>
+                        <td data-label="Positions" className="num">
                           {l.positions || "-"}
                           {l.closed7d > 0 && (
                             <div className="small muted" title={`Son 7 gün: ${l.closed7d} kapanan kopya, ortalama ${l.avgHoldMinutes7d?.toFixed(0)} dk tutuldu, işlemlerimiz ${l.feesPaid7dSol.toFixed(4)} SOL ağ ücreti ödedi (swap kayıpları hariç).`}>
@@ -149,14 +149,14 @@ function Wallets({ leaders, reload, onEdit }: { leaders: Leader[]; reload: () =>
                             <div><span className="badge badge-warn" title="Kopyalar ortalama 18 dakikadan kısa tutuluyor. Her açılış ve kapanışta ağ ücreti, swap ve rent maliyeti ödenir; küçük boyutlarda fee geliri bunu karşılamayabilir.">High-frequency</span></div>
                           )}
                         </td>
-                        <td className="num">{ago(l.lastActivity)}</td>
-                        <td className={`num ${l.pnlSol >= 0.005 ? "pos" : l.pnlSol <= -0.005 ? "neg" : ""}`} title={l.pnlMissing ? `${l.pnlMissing} kopyanın PnL'i bilinmiyor (toplama dahil değil).` : undefined}>
+                        <td data-label="Last activity" className="num">{ago(l.lastActivity)}</td>
+                        <td data-label="PnL" className={`num ${l.pnlSol >= 0.005 ? "pos" : l.pnlSol <= -0.005 ? "neg" : ""}`} title={l.pnlMissing ? `${l.pnlMissing} kopyanın PnL'i bilinmiyor (toplama dahil değil).` : undefined}>
                           {Math.abs(l.pnlSol) < 0.005 ? "0.00" : l.pnlSol.toFixed(2)} SOL{l.pnlMissing ? " *" : ""}
                         </td>
-                        <td onClick={(e) => e.stopPropagation()}>
+                        <td data-label="Copy" onClick={(e) => e.stopPropagation()}>
                           <button className={`switch ${l.status === "active" ? "on" : ""}`} onClick={() => toggle(l)} aria-label="Kopyalamayı aç/kapat" />
                         </td>
-                        <td onClick={(e) => e.stopPropagation()}>
+                        <td className="cell-end" onClick={(e) => e.stopPropagation()}>
                           <button className="btn btn-sm btn-ghost" onClick={() => remove(l)} title="Kopyalamayı bırak">Remove</button>
                         </td>
                       </tr>

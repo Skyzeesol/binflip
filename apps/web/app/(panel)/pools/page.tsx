@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Skeleton } from "@/components/ui";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
@@ -233,7 +234,7 @@ export default function PoolsPage() {
                 </tr>
               ))}
               {data && !data.rows.length && <tr><td colSpan={nCols} className="empty">Filtrelere uyan pool yok.</td></tr>}
-              {!data && !err && <tr><td colSpan={nCols} className="empty">Yükleniyor…</td></tr>}
+              {!data && !err && <tr><td colSpan={nCols} style={{ padding: 0 }}><Skeleton rows={8} /></td></tr>}
             </tbody>
           </table>
         </div>

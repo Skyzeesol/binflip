@@ -1,343 +1,425 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { compact } from "@/components/Num";
-import { short } from "@/lib/format";
-import { ageOfIso, ageShort, Chg, ColumnsPicker, CopyBtn, FilterIcon, Leaf, Price, Spark, TokenIcon, Updated, usd, useColumns } from "@/components/market";
+import { ago, reasonTr, short } from "@/lib/format";
+import { Amount, Pct, tone } from "@/components/Num";
+import { TokenIcon } from "@/components/market";
+import { Skeleton } from "@/components/ui";
+import type { Account, Leader, PfPosition, Portfolio, Risk } from "@/lib/types";
 
-type Preset = "trending" | "new" | "graduated" | "fee_tvl" | "rising" | "smart" | "nopool";
-type Win = "30m" | "1h" | "4h" | "24h";
-interface PoolLite { address: string; name: string; binStep: number; baseFee: number; tvl: number; volume24h: number; fees24h: number; feeTvl: Record<Win, number>; feeTvlChange: Record<Win, number | null> }
-interface Token {
-  mint: string; symbol: string; name: string; icon: string | null; launchpad: string | null; verified: boolean;
-  ageH: number | null; graduatedAt: string | null; price: number; priceChange24h: number; spark: number[]; mcap: number; holders: number;
-  volume24h: number; volume5m: number; volumeChange5m: number | null; volumeChange1h: number; volumeChange24h: number;
-  organicScore: number | null; top10Pct: number | null; devPct: number | null;
-  mintRevoked: boolean; freezeRevoked: boolean; safety: number | null; safetyLabel: "safe" | "caution" | "risky" | null;
-  smartLps: number; pools: number; liquidity: number;
-  bestPool: { address: string; feeTvl: Record<Win, number>; feeTvlChange: Record<Win, number | null>; binStep: number; baseFee?: number; tvl: number; ageH?: number | null } | null;
-  newPoolOlderToken?: boolean;
-  poolList: PoolLite[];
+interface Attention {
+  id: string;
+  level: "neg" | "warn";
+  kind: string;
+  title: string;
+  detail: string | null;
+  at: string | null;
+  href: string | null;
+  reason?: string | null;
 }
-interface Res { preset: Preset; floor: string | null; updatedAt: string; rows: Token[] }
-
-// Tab names stay as in LP Agent; the hint explains each in Turkish.
-const PRESETS: Array<{ id: Preset; label: string; hint: string }> = [
-  { id: "trending", label: "Trending", hint: "Bu saatin hacmi bir önceki saate göre en çok artanlar (1 saatlik hacmi $10k üstü)." },
-  { id: "new", label: "New", hint: "En yeni tokenler önce." },
-  { id: "graduated", label: "Graduated", hint: "Launchpad'den (bonding curve) çıkıp havuza geçen tokenler, en yeni önce." },
-  { id: "fee_tvl", label: "Top Fee/TVL", hint: "Havuzları likiditesine göre en çok fee kazandıran tokenler (son 1 saat)." },
-  { id: "rising", label: "Rising fees", hint: "Son 30 dakikanın Fee/TVL'si bir önceki 30 dakikaya göre en çok artanlar." },
-  { id: "smart", label: "Smart money in", hint: "Havuzlarında en çok Smart LP pozisyonu olan tokenler." },
-  { id: "nopool", label: "No Pool", hint: "Hacmi olan ama listelenecek Meteora havuzu henüz olmayan tokenler." },
-];
-const SAFETY_EN = { safe: "Safe", caution: "Caution", risky: "Risky" } as const;
-
-type Col = "age" | "price" | "mcap" | "holders" | "vol5m" | "vol24h" | "liq" | "feetvl" | "ft24h" | "safety" | "smart" | "volchg1h";
-const COLS: ReadonlyArray<{ id: Col; label: string; on: boolean }> = [
-  { id: "age", label: "Age", on: true },
-  { id: "price", label: "Price 24H", on: true },
-  { id: "mcap", label: "MCAP", on: true },
-  { id: "holders", label: "Holders", on: true },
-  { id: "vol5m", label: "Vol 5M", on: true },
-  { id: "liq", label: "Liquidity", on: true },
-  { id: "feetvl", label: "Fee/TVL", on: true },
-  { id: "ft24h", label: "Fee/TVL 24H", on: true },
-  { id: "safety", label: "Safety", on: true },
-  { id: "smart", label: "Smart LP", on: false },
-  { id: "vol24h", label: "Vol 24H", on: false },
-  { id: "volchg1h", label: "Vol change 1H", on: false },
-];
-
-interface Filters {
-  minMcap: string;
-  maxMcap: string;
-  minLiquidity: string;
-  minVolume: string;
-  minHolders: string;
-  maxAgeH: string;
-  minFeeTvl: string;
-  minBaseFee: string;
-  minVolume5m: string;
-  /** "true" / "" */
-  newPoolOlderToken: string;
-  includeMissing: string;
+interface Activity {
+  id: string;
+  at: string;
+  kind: string;
+  status: string;
+  reason: string | null;
+  solDelta: number | null;
+  signature: string | null;
+  token: string | null;
+  pool: string | null;
+  positionId: string | null;
+  source: string | null;
 }
-const NOF: Filters = { minMcap: "", maxMcap: "", minLiquidity: "", minVolume: "", minHolders: "", maxAgeH: "", minFeeTvl: "", minBaseFee: "", minVolume5m: "", newPoolOlderToken: "", includeMissing: "" };
-/** Met Flipper defaults as a starting preset: 5m volume $2k, TVL $5k, MCAP $100k–$50M, base fee ≥ 0.5%. */
-const STARTER: Filters = { ...NOF, minVolume5m: "2000", minLiquidity: "5000", minMcap: "100000", maxMcap: "50000000", minBaseFee: "0.5" };
-type SavedPreset = { name: string; f: Filters };
+interface Overview {
+  mode: "live" | "dry_run";
+  activeLeaders: number;
+  spentTodaySol: number;
+  maxSolPerDay: number | null;
+  reserveSol: number;
+  attention: Attention[];
+  activity: Activity[];
+}
 
-/** LP Agent "Discover": pick the token first (volume, Fee/TVL, safety, smart LPs), then its best pool. */
-export default function DiscoverPage() {
-  const [preset, setPreset] = useState<Preset>("trending");
-  const [hideRisky, setHideRisky] = useState(true);
-  const [win, setWin] = useState<Win>("1h");
-  const [q, setQ] = useState("");
-  const [f, setF] = useState<Filters>(NOF);
-  const [d, setD] = useState<Res | null>(null);
+const KIND: Record<string, string> = {
+  open: "Open",
+  add: "Add",
+  remove: "Withdraw",
+  flip: "Flip",
+  reshape: "Reshape",
+  claim: "Claim",
+  compound: "Compound",
+  close: "Close",
+  swap: "Swap",
+  rebalance: "Rebalance",
+  withdraw: "Transfer",
+};
+
+/** Owner's home: is the bot healthy, what needs me, how is it doing, what just happened. */
+export default function OverviewPage() {
+  const [ov, setOv] = useState<Overview | null>(null);
+  const [acct, setAcct] = useState<Account | null>(null);
+  const [pf, setPf] = useState<Portfolio | null>(null);
+  const [open, setOpen] = useState<PfPosition[] | null>(null);
+  const [leaders, setLeaders] = useState<Leader[] | null>(null);
+  const [risk, setRisk] = useState<Risk | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [sort, setSort] = useState<{ k: string; dir: 1 | -1 } | null>(null);
-  const cols = useColumns<Col>("binflip.discoverCols", COLS);
 
-  useEffect(() => {
-    try {
-      const s = JSON.parse(localStorage.getItem("binflip.discover") ?? "{}") as { preset?: Preset; hideRisky?: boolean; win?: Win; f?: Filters };
-      if (s.preset && PRESETS.some((p) => p.id === s.preset)) setPreset(s.preset);
-      if (s.hideRisky !== undefined) setHideRisky(s.hideRisky);
-      if (s.win) setWin(s.win);
-      if (s.f) setF({ ...NOF, ...s.f });
-    } catch {
-      /* storage blocked */
-    }
+  const load = useCallback(async () => {
+    // Each block fills in when its data arrives: a slow wallet read doesn't hold the page.
+    const run = <T,>(p: Promise<T>, set: (v: T) => void) => p.then(set).catch((e: Error) => setErr(e.message));
+    await Promise.all([
+      run(api<Overview>("/v1/overview"), setOv),
+      run(api<Account>("/v1/account"), setAcct),
+      run(api<Portfolio>("/v1/portfolio?range=7D&group=day"), setPf),
+      run(api<{ positions: PfPosition[] }>("/v1/portfolio/positions?status=open&limit=50"), (r) => setOpen(r.positions)),
+      run(api<Leader[]>("/v1/leaders"), setLeaders),
+      run(api<Risk>("/v1/risk"), setRisk),
+    ]);
   }, []);
-  const load = useCallback(() => {
-    const qs = new URLSearchParams({ preset, hideRisky: String(hideRisky) });
-    if (q.trim()) qs.set("q", q.trim());
-    for (const [k, v] of Object.entries(f)) if (v !== "") qs.set(k, v);
-    void api<Res>(`/v1/discover?${qs}`).then((r) => (setD(r), setErr(null))).catch((e) => setErr((e as Error).message));
-    try {
-      localStorage.setItem("binflip.discover", JSON.stringify({ preset, hideRisky, win, f }));
-    } catch {
-      /* storage blocked */
-    }
-  }, [preset, hideRisky, q, f, win]);
   useEffect(() => {
-    load();
-    const t = setInterval(load, 60_000);
+    void load();
+    const t = setInterval(() => void load(), 30_000);
     return () => clearInterval(t);
   }, [load]);
 
-  const val = (t: Token, k: string): number =>
-    k === "age" ? -(t.ageH ?? 1e9) : k === "price" ? t.priceChange24h : k === "mcap" ? t.mcap : k === "holders" ? t.holders : k === "vol5m" ? t.volume5m : k === "vol24h" ? t.volume24h : k === "volchg1h" ? t.volumeChange1h : k === "liq" ? t.liquidity : k === "feetvl" ? (t.bestPool?.feeTvl[win] ?? 0) : k === "ft24h" ? (t.bestPool?.feeTvl["24h"] ?? 0) : k === "safety" ? (t.safety ?? -1) : k === "smart" ? t.smartLps : 0;
-  const rows = sort && d ? [...d.rows].sort((a, b) => (val(a, sort.k) - val(b, sort.k)) * sort.dir) : (d?.rows ?? []);
-  const th = (k: Col, label: React.ReactNode, extra = "") =>
-    cols.has(k) && (
-      <th className={`num sortable ${sort?.k === k ? "sorted" : ""} ${extra}`} onClick={() => setSort((s) => ({ k, dir: s?.k === k && s.dir === -1 ? 1 : -1 }))}>
-        {sort?.k === k ? (sort.dir === -1 ? "↓ " : "↑ ") : ""}
-        {label}
-      </th>
-    );
-  const nCols = 2 + cols.shown.size;
-  const activeF = Object.entries(f).filter(([k, v]) => v !== "" && k !== "includeMissing").length;
+  const attention = [...(ov?.attention ?? []), ...clientAttention(ov, acct, open, leaders)];
+  const days = last7(pf);
+  const pnl7 = days.reduce((s, d) => s + (d.value ?? 0), 0);
+  const today = days[days.length - 1]?.value ?? 0;
+  const fees7 = (pf?.history.fee ?? []).reduce((s, b) => s + (b.value ?? 0), 0);
+  const inRange = open?.filter((p) => p.range?.inRange).length ?? 0;
+  const activeLeaders = leaders?.filter((l) => l.status === "active") ?? [];
 
   return (
-    <main className="page page-full" lang="en">
-      <div className="mk-bar">
-        <div className="mk-tabs">
-          {PRESETS.map((p) => <button key={p.id} className={preset === p.id ? "on" : ""} title={p.hint} onClick={() => (setPreset(p.id), setSort(null))}>{p.label}</button>)}
+    <main className="page page-wide ov">
+      <div className="page-head">
+        <div>
+          <h1 lang="en">Overview</h1>
+          <div className="sub">Botun durumu, dikkat isteyenler ve son hareketler. 30 sn&apos;de bir yenilenir.</div>
         </div>
         <div className="spacer" />
-        <FiltersPop f={f} setF={setF} active={activeF} />
-        <ColumnsPicker all={COLS} shown={cols.shown} toggle={cols.toggle} />
-        <label className="tool-btn btn btn-sm"><button className={`switch sm ${hideRisky ? "on" : ""}`} onClick={() => setHideRisky(!hideRisky)} aria-pressed={hideRisky} />Hide risky</label>
+        <Link className="btn btn-sm" href="/pools" lang="en">
+          + New position
+        </Link>
+        <Link className="btn btn-sm btn-primary" href="/copy" lang="en">
+          Copy a wallet
+        </Link>
+      </div>
+      {err && !ov && <div className="banner banner-neg">Veri alınamadı: {err}</div>}
+
+      {/* Status strip */}
+      <div className="status-strip" lang="en">
+        <Status label="Mode" value={ov ? (ov.mode === "live" ? "LIVE" : "DRY RUN") : null} tone={ov?.mode === "live" ? "neg" : "warn"} />
+        <Status label="Bot wallet" value={acct ? (acct.sol === null ? "—" : <Amount sol={acct.sol} d={3} />) : null} hint={acct?.wallet ? short(acct.wallet) : undefined} />
+        <Status
+          label="Entries"
+          value={risk ? (risk.killSwitch ? "Stopped" : risk.fundProtectionTrippedAt ? "Loss limit hit" : "Running") : null}
+          tone={risk && (risk.killSwitch || risk.fundProtectionTrippedAt) ? "neg" : "pos"}
+        />
+        <Status label="Copying" value={leaders ? `${activeLeaders.length} wallet${activeLeaders.length === 1 ? "" : "s"}` : null} hint={leaders ? `${leaders.length - activeLeaders.length} paused` : undefined} />
+        <Status
+          label="Today spent"
+          value={ov ? <>{ov.spentTodaySol.toFixed(2)}{ov.maxSolPerDay ? ` / ${ov.maxSolPerDay.toFixed(2)}` : ""} ◎</> : null}
+          meter={ov?.maxSolPerDay ? Math.min(1, ov.spentTodaySol / ov.maxSolPerDay) : undefined}
+        />
       </div>
 
-      {err && <div className="banner banner-neg">{err}</div>}
-      <div className="card mk-card">
-        <div className="mk-head">
-          <div><b>{rows.length.toLocaleString("en-US")} tokens</b> <span className="muted">on Solana</span></div>
-          <form className="mk-search" onSubmit={(e) => (e.preventDefault(), load())}>
-            <input type="text" placeholder="Token adı ya da adresi" value={q} onChange={(e) => setQ(e.target.value)} />
-          </form>
-          <div className="spacer" />
-          <Updated at={d?.updatedAt} />
-        </div>
-        <div className="small muted mk-hint">{PRESETS.find((p) => p.id === preset)?.hint}</div>
-        <div className="table-wrap">
-          <table className="mk-table">
-            <thead>
-              <tr>
-                <th>Token</th>
-                {th("age", "Age")}
-                {th("price", "Price 24H")}
-                {th("mcap", "MCAP")}
-                {th("holders", "Holders")}
-                {th("vol5m", "Vol 5M")}
-                {th("vol24h", "Vol 24H")}
-                {th("volchg1h", "Vol chg 1H")}
-                {th("liq", "Liquidity")}
-                {cols.has("feetvl") && (
-                  <th className={`num sortable ${sort?.k === "feetvl" ? "sorted" : ""}`}>
-                    <span onClick={() => setSort((s) => ({ k: "feetvl", dir: s?.k === "feetvl" && s.dir === -1 ? 1 : -1 }))}>{sort?.k === "feetvl" ? (sort.dir === -1 ? "↓ " : "↑ ") : ""}Fee/TVL</span>{" "}
-                    <select className="th-sel" value={win} onChange={(e) => setWin(e.target.value as Win)} onClick={(e) => e.stopPropagation()}>
-                      {(["30m", "1h", "4h", "24h"] as const).map((w) => <option key={w} value={w}>{w.toUpperCase()}</option>)}
-                    </select>
-                  </th>
-                )}
-                {th("ft24h", "24H")}
-                {th("safety", "Safety", "center")}
-                {th("smart", "Smart LP")}
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((t) => (
-                <Fragment key={t.mint}>
-                  <tr className="clickable" onClick={() => setOpen(open === t.mint ? null : t.mint)}>
-                    <td>
-                      <div className="tok">
-                        <span className={`caret ${open === t.mint ? "open" : ""}`}>›</span>
-                        <TokenIcon icon={t.icon} symbol={t.symbol} />
-                        <div className="tok-text">
-                          <div className="tok-top"><b>{t.symbol}</b>{t.verified && <span className="pos small" title="Verified">✓</span>}<span className="muted small">{t.pools ? `${t.pools >= 10 ? "10+" : t.pools} pool` : "no pool"}</span>{t.newPoolOlderToken && <span className="chip small" title="Havuz 24 saatten yeni, token 3 günden eski">new pool · older token</span>}</div>
-                          <div className="tok-sub"><span className="muted">{t.name?.slice(0, 18)}</span><CopyBtn text={t.mint} />{t.launchpad && <span className="lp-tag">{t.launchpad}</span>}</div>
-                        </div>
-                      </div>
-                    </td>
-                    {cols.has("age") && <td className="num">{preset === "graduated" && t.graduatedAt ? <span title="Graduated">{ageOfIso(t.graduatedAt)}</span> : ageShort(t.ageH)}</td>}
-                    {cols.has("price") && (
-                      <td className="num">
-                        <div className="price-cell">
-                          <Spark points={t.spark} />
-                          <div><Price v={t.price} /><Chg v={t.priceChange24h} /></div>
-                        </div>
-                      </td>
-                    )}
-                    {cols.has("mcap") && <td className="num">{usd(t.mcap)}</td>}
-                    {cols.has("holders") && <td className="num">{t.holders >= 1000 ? compact(t.holders, 1) : t.holders}</td>}
-                    {cols.has("vol5m") && <td className="num">{usd(t.volume5m)}<Chg v={t.volumeChange5m} /></td>}
-                    {cols.has("vol24h") && <td className="num">{usd(t.volume24h)}<Chg v={t.volumeChange24h} /></td>}
-                    {cols.has("volchg1h") && <td className="num"><Chg v={t.volumeChange1h} /></td>}
-                    {cols.has("liq") && <td className="num">{t.liquidity ? usd(t.liquidity) : "—"}</td>}
-                    {cols.has("feetvl") && <td className="num"><span className="pos strong">{t.bestPool ? `${t.bestPool.feeTvl[win].toFixed(2)}%` : "—"}</span>{t.bestPool && <Chg v={t.bestPool.feeTvlChange[win]} />}</td>}
-                    {cols.has("ft24h") && <td className="num">{t.bestPool ? `${t.bestPool.feeTvl["24h"].toFixed(1)}%` : "—"}<Chg v={null} /></td>}
-                    {cols.has("safety") && (
-                      <td className="num">
-                        <div className="safety-cell">
-                          <div className="safety-top">
-                            <Leaf score={t.organicScore} />
-                            {t.safety !== null && (
-                              <span className={`safety safety-${t.safetyLabel}`} title={`Mint authority: ${t.mintRevoked ? "revoked" : "VAR"} · Freeze authority: ${t.freezeRevoked ? "revoked" : "VAR"} · Top 10 holder: ${t.top10Pct?.toFixed(1) ?? "—"}% · Holders: ${t.holders}`}>
-                                {SAFETY_EN[t.safetyLabel!]} {t.safety}
-                              </span>
-                            )}
-                          </div>
-                          <div className="muted small">{t.top10Pct !== null ? `Top10 ${t.top10Pct.toFixed(0)}%` : ""}{t.devPct !== null && t.devPct !== undefined ? ` · Dev ${t.devPct.toFixed(1)}%` : ""}</div>
-                        </div>
-                      </td>
-                    )}
-                    {cols.has("smart") && <td className="num">{t.smartLps || "—"}</td>}
-                    <td onClick={(e) => e.stopPropagation()}>
-                      {t.bestPool ? <Link className="btn btn-sm btn-open" href={`/pools/${t.bestPool.address}?protocol=dlmm`}>Open pool →</Link> : <a className="btn btn-sm" href={`https://app.meteora.ag/dlmm/create-pool?baseMint=${t.mint}`} target="_blank" rel="noreferrer">Create pool ↗</a>}
-                    </td>
-                  </tr>
-                  {open === t.mint && (
-                    <tr className="disc-pools">
-                      <td colSpan={nCols}>
-                        {t.poolList.length ? (
-                          <table>
-                            <thead><tr><th>Pool</th><th className="num">Liquidity</th><th className="num">Volume 24H</th><th className="num">Fees 24H</th><th className="num">Fee/TVL 30M</th><th className="num">1H</th><th className="num">4H</th><th className="num">24H</th><th /></tr></thead>
-                            <tbody>
-                              {[...t.poolList].sort((a, b) => b.feeTvl["1h"] - a.feeTvl["1h"]).map((p, i) => (
-                                <tr key={p.address}>
-                                  <td>{p.name} <span className="muted small">bin {p.binStep} · fee {p.baseFee}% · {short(p.address, 4)}</span>{i === 0 && <span className="src src-auto" style={{ marginLeft: 6 }}>Best Fee/TVL</span>}</td>
-                                  <td className="num">{usd(p.tvl)}</td>
-                                  <td className="num">{usd(p.volume24h)}</td>
-                                  <td className="num">{usd(p.fees24h)}</td>
-                                  {(["30m", "1h", "4h", "24h"] as const).map((w) => <td key={w} className="num pos">{p.feeTvl[w].toFixed(2)}%</td>)}
-                                  <td><Link className="btn btn-sm" href={`/pools/${p.address}?protocol=dlmm`}>Open</Link></td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        ) : (
-                          <div className="muted small">Bu tokenin listelenecek Meteora DLMM havuzu yok.</div>
-                        )}
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              ))}
-              {d && !rows.length && <tr><td colSpan={nCols} className="empty">Bu listede token yok.</td></tr>}
-              {!d && !err && <tr><td colSpan={nCols} className="empty">Yükleniyor…</td></tr>}
-            </tbody>
-          </table>
-        </div>
+      {/* KPIs */}
+      <div className="kpis" lang="en">
+        <Kpi label="Net Worth" big value={acct ? acct.netWorth === null ? <span className="muted">Bakiye alınamadı</span> : <Amount sol={acct.netWorth} d={3} /> : null}
+          foot={acct ? <>Wallet <Amount sol={acct.sol} d={3} /> · Positions <Amount sol={acct.positionsValue} d={3} /></> : null} />
+        <Kpi label="PnL · 7D" value={pf ? <Amount sol={pnl7} d={4} signed className={tone(pnl7)} /> : null} foot={pf ? <>Today <Amount sol={today} d={4} signed className={tone(today)} /></> : null} chart={pf ? days : undefined} />
+        <Kpi label="Open positions" value={open ? <>{open.length}</> : null} foot={open ? <>{inRange} in range · <Amount sol={pf?.openValue ?? null} d={3} /></> : null} />
+        <Kpi label="Fees · 7D" value={pf ? <Amount sol={fees7} d={4} /> : null} foot={pf ? <>Unclaimed <Amount sol={pf.openUnclaimed} d={4} /></> : null} />
       </div>
-      <p className="small muted">İpucu: Fee/TVL'si çok yüksek ama "Risky" görünen bir token genelde yüksekliğin sebebidir. Safety puanı Binflip'in kendi hesabıdır (mint/freeze yetkisi, ilk 10 holder, organic score, holder sayısı). Fee/TVL altındaki değişim, bir önceki aynı uzunluktaki pencereye göredir. Fiyat çizgisi 24s / 6s / 1s / 5dk değişimlerinden çizilir.</p>
+
+      <div className="ov-grid">
+        <section className="card">
+          <header className="card-head">
+            <h2>
+              Needs attention <span lang="tr" className="count">{ov ? attention.length : "…"}</span>
+            </h2>
+          </header>
+          {!ov ? (
+            <Skeleton rows={3} />
+          ) : attention.length === 0 ? (
+            <div className="ok-state">
+              <span className="ok-dot" /> Her şey yolunda. Bekleyen bir sorun yok.
+            </div>
+          ) : (
+            <ul className="attn">
+              {attention.map((a) => {
+                const body = (
+                  <>
+                    <span className={`attn-dot ${a.level}`} />
+                    <div className="attn-text">
+                      <b>{a.title}</b>
+                      {(a.detail || a.reason) && <span className="muted small">{a.detail ?? `En sık neden: ${reasonTr(a.reason ?? null)}`}</span>}
+                    </div>
+                    {a.at && <span className="muted small nowrap">{ago(a.at)}</span>}
+                    {a.href && <span className="chev">›</span>}
+                  </>
+                );
+                return <li key={a.id}>{a.href ? <Link href={a.href}>{body}</Link> : <div>{body}</div>}</li>;
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section className="card">
+          <header className="card-head">
+            <h2 lang="en">Recent activity</h2>
+            <Link className="link small" href="/copy">
+              Copy Logs ›
+            </Link>
+          </header>
+          {!ov ? (
+            <Skeleton rows={5} />
+          ) : ov.activity.length === 0 ? (
+            <div className="empty">Henüz işlem yok.</div>
+          ) : (
+            <ul className="feed">
+              {ov.activity.map((a) => (
+                <li key={a.id}>
+                  <span className={`kind-chip k-${a.kind} ${a.status === "failed" ? "failed" : ""}`} lang="en">
+                    {KIND[a.kind] ?? a.kind}
+                  </span>
+                  <div className="feed-text">
+                    <b>{a.token ?? "—"}</b>
+                    <span className="muted small">
+                      {a.status === "failed" ? <span className="neg">Failed · {reasonTr(a.reason)}</span> : a.reason ? reasonTr(a.reason) : a.source === "manual" ? "Manuel" : a.source ? `Kopya · ${a.source}` : ""}
+                    </span>
+                  </div>
+                  <div className="feed-right">
+                    {a.solDelta !== null && a.solDelta !== 0 && <Amount sol={a.solDelta} d={4} signed className={tone(a.solDelta)} />}
+                    <span className="muted small">
+                      {a.signature ? (
+                        <a href={`https://solscan.io/tx/${a.signature}`} target="_blank" rel="noreferrer">
+                          {ago(a.at)} ↗
+                        </a>
+                      ) : (
+                        ago(a.at)
+                      )}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <section className="card">
+        <header className="card-head">
+          <h2 lang="en">
+            Open positions <span className="count">{open?.length ?? "…"}</span>
+          </h2>
+          <Link className="link small" href="/portfolio" lang="en">
+            Portfolio ›
+          </Link>
+        </header>
+        {!open ? (
+          <Skeleton rows={3} />
+        ) : open.length === 0 ? (
+          <div className="empty">
+            Açık pozisyon yok. <Link className="link" href="/pools">Havuzlardan</Link> açabilir ya da bir cüzdanı <Link className="link" href="/copy">kopyalayabilirsiniz</Link>.
+          </div>
+        ) : (
+          <div className="pos-list" lang="en">
+            {open.slice(0, 8).map((p) => (
+              <Link key={p.id} href={`/pools/${p.pool}?protocol=${p.protocol}`} className="pos-row">
+                <TokenIcon icon={p.token?.icon} symbol={p.token?.symbol} size={30} />
+                <div className="pos-name">
+                  <b>{p.token?.symbol ?? short(p.pool)}</b>
+                  <span className="muted small">
+                    {p.source === "auto" ? p.leaderLabel ?? "Copy" : "Manual"} · {p.protocol === "dlmm" ? "DLMM" : "DAMM V2"}
+                  </span>
+                </div>
+                <RangePill p={p} />
+                <div className="pos-num">
+                  <Amount sol={p.value} d={3} />
+                  <span className="small">
+                    <Pct v={p.pnlPct} className={tone(p.pnlPct)} />
+                  </span>
+                </div>
+              </Link>
+            ))}
+            {open.length > 8 && (
+              <Link className="pos-more" href="/portfolio">
+                +{open.length - 8} more ›
+              </Link>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <header className="card-head">
+          <h2 lang="en">Copied wallets</h2>
+          <Link className="link small" href="/copy" lang="en">
+            Copy LP ›
+          </Link>
+        </header>
+        {!leaders ? (
+          <Skeleton rows={2} />
+        ) : leaders.length === 0 ? (
+          <div className="empty">
+            Henüz kopyalanan cüzdan yok. <Link className="link" href="/smart-lp">Smart LP</Link>&apos;den başarılı cüzdanlar bulabilirsiniz.
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="ov-table" lang="en">
+              <thead>
+                <tr>
+                  <th>Wallet</th>
+                  <th>Status</th>
+                  <th className="num">PnL</th>
+                  <th className="num hide-sm">Closed 7D</th>
+                  <th className="num hide-sm">Avg hold</th>
+                  <th className="num">Last move</th>
+                </tr>
+              </thead>
+              <tbody>
+                {leaders.map((l) => (
+                  <tr key={l.id}>
+                    <td>
+                      <Link href={`/wallet/${l.address}`} className="pair-name">
+                        {l.label}
+                      </Link>{" "}
+                      {l.highFrequency && <span className="badge badge-warn" title="Ortalama tutma süresi 18 dakikanın altında: sık aç/kapa, ağ ücreti ve kayma maliyeti yüksek">High-frequency</span>}
+                      <div className="muted small mono">{short(l.address)}</div>
+                    </td>
+                    <td>
+                      <span className={`badge ${l.status === "active" ? "badge-pos" : ""}`}>
+                        <span className="dot" /> {l.status === "active" ? "Active" : "Paused"}
+                      </span>
+                    </td>
+                    <td className="num">
+                      <Amount sol={l.pnlSol} d={4} signed className={tone(l.pnlSol)} />
+                      {l.pnlMissing > 0 && <span className="muted">*</span>}
+                    </td>
+                    <td className="num hide-sm">{l.closed7d}</td>
+                    <td className="num hide-sm">{l.avgHoldMinutes7d === null ? "—" : l.avgHoldMinutes7d < 60 ? `${Math.round(l.avgHoldMinutes7d)}m` : `${(l.avgHoldMinutes7d / 60).toFixed(1)}h`}</td>
+                    <td className="num muted small" lang="tr">{ago(l.lastActivity)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </main>
   );
 }
 
-function FiltersPop({ f, setF, active }: { f: Filters; setF: (f: Filters) => void; active: number }) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<Filters>(f);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
-  const [saved, setSaved] = useState<SavedPreset[]>([]);
-  useEffect(() => {
-    try {
-      setSaved(JSON.parse(localStorage.getItem("binflip.discoverPresets") ?? "[]") as SavedPreset[]);
-    } catch {
-      /* storage blocked */
+/** Attention items the client can see from data it already has. */
+function clientAttention(ov: Overview | null, acct: Account | null, open: PfPosition[] | null, leaders: Leader[] | null): Attention[] {
+  const out: Attention[] = [];
+  if (acct && acct.netWorth === null && acct.wallet) {
+    out.push({ id: "acct", level: "warn", kind: "wallet", title: "Bot cüzdanı okunamadı", detail: acct.error ?? null, at: null, href: null });
+  }
+  if (ov?.mode === "live" && acct?.sol !== null && acct?.sol !== undefined && acct.sol < ov.reserveSol + 0.05) {
+    out.push({
+      id: "lowbal",
+      level: "neg",
+      kind: "balance",
+      title: "Bot cüzdanında bakiye düşük",
+      detail: `${acct.sol.toFixed(3)} SOL; ${ov.reserveSol} SOL rezerv tutulur, yeni açılışlar "Yetersiz bakiye" ile atlanır.`,
+      at: null,
+      href: null,
+    });
+  }
+  const retrying = ov?.attention.some((a) => a.kind === "tokens_left") ?? false;
+  const left = (acct?.tokens ?? []).filter((t) => (t.valueSol ?? 0) >= 0.005);
+  if (left.length > 0 && !retrying) {
+    const total = left.reduce((s, t) => s + (t.valueSol ?? 0), 0);
+    out.push({
+      id: "tokens",
+      level: "warn",
+      kind: "tokens",
+      title: `Cüzdanda satılmamış token: ${left.map((t) => t.symbol ?? short(t.mint)).slice(0, 3).join(", ")}${left.length > 3 ? ` +${left.length - 3}` : ""}`,
+      detail: `≈ ${total.toFixed(4)} SOL. Hiçbir çıkış bunları satmıyor; hesap menüsünden görebilirsiniz.`,
+      at: null,
+      href: null,
+    });
+  }
+  const oor = (open ?? []).filter((p) => p.range && !p.range.inRange && p.state === "ACTIVE");
+  if (oor.length > 0) {
+    out.push({ id: "oor", level: "warn", kind: "range", title: `${oor.length} pozisyon aralık dışında`, detail: "Fee kazanmıyor. Yönetim kuralları (flip, TP/SL) devrede.", at: null, href: "/portfolio" });
+  }
+  for (const l of leaders ?? []) {
+    if (l.status === "active" && l.highFrequency) {
+      out.push({
+        id: `hf_${l.id}`,
+        level: "warn",
+        kind: "leader",
+        title: `${l.label}: yüksek frekanslı cüzdan`,
+        detail: `Son 7 gün ${l.closed7d} kapanış, ortalama ${Math.round(l.avgHoldMinutes7d ?? 0)} dk tutma, ${l.feesPaid7dSol.toFixed(4)} SOL ağ ücreti.`,
+        at: null,
+        href: "/copy",
+      });
     }
-  }, []);
-  const store = (list: SavedPreset[]) => {
-    setSaved(list);
-    try {
-      localStorage.setItem("binflip.discoverPresets", JSON.stringify(list));
-    } catch {
-      /* storage blocked */
-    }
-  };
-  const conv = (v: string) => {
-    if (v === "true") return v;
-    const m = v.trim().toLowerCase().match(/^([\d.]+)\s*([kmb])?$/);
-    if (!m) return "";
-    return String(Number(m[1]) * (m[2] === "k" ? 1e3 : m[2] === "m" ? 1e6 : m[2] === "b" ? 1e9 : 1));
-  };
-  const field = (k: keyof Filters, label: string) => <label className="field small">{label}<input type="text" value={draft[k]} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} /></label>;
+  }
+  return out;
+}
+
+/** The last 7 UTC days, zero where nothing closed. */
+function last7(pf: Portfolio | null): Array<{ day: string; value: number | null }> {
+  const by = new Map((pf?.history.pnl ?? []).map((b) => [b.bucket.slice(0, 10), b.value]));
+  const out: Array<{ day: string; value: number | null }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10);
+    out.push({ day: d, value: by.has(d) ? (by.get(d) ?? null) : 0 });
+  }
+  return out;
+}
+
+function Status({ label, value, hint, tone: t, meter }: { label: string; value: React.ReactNode; hint?: string; tone?: "pos" | "neg" | "warn"; meter?: number }) {
   return (
-    <div className="pop-wrap" ref={ref}>
-      <button className="btn btn-sm tool-btn" onClick={() => (setDraft(f), setOpen(!open))}><FilterIcon />Filters{active ? ` (${active})` : ""}</button>
-      {open && (
-        <div className="pop">
-          <div className="filter-grid">
-            {field("minMcap", "Min MCAP ($)")}
-            {field("maxMcap", "Max MCAP ($)")}
-            {field("minLiquidity", "Min Liquidity ($)")}
-            {field("minVolume", "Min Volume 24H ($)")}
-            {field("minHolders", "Min Holders")}
-            {field("maxAgeH", "Max Age (saat)")}
-            {field("minVolume5m", "Min Volume 5M ($)")}
-            {field("minFeeTvl", "Min Fee/TVL 1H (%)")}
-            {field("minBaseFee", "Min base fee (%)")}
-          </div>
-          <label className="check small"><input type="checkbox" checked={draft.newPoolOlderToken === "true"} onChange={(e) => setDraft({ ...draft, newPoolOlderToken: e.target.checked ? "true" : "" })} /><span>New pool · older token<div className="hint">Havuzu 24 saatten yeni, token'ı 3 günden eski olanlar: bilinen token'a yeni likidite.</div></span></label>
-          <label className="check small"><input type="checkbox" checked={draft.includeMissing === "true"} onChange={(e) => setDraft({ ...draft, includeMissing: e.target.checked ? "true" : "" })} /><span>Verisi eksik olanları da göster<div className="hint">Kapalıyken, filtrelediğin bir değeri bilinmeyen token gizlenir.</div></span></label>
-          <div className="small muted">Tutarlarda 500k, 1.5m yazabilirsin.</div>
-          <div className="row" style={{ alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <span className="small muted">Presets:</span>
-            <button className="btn btn-sm" onClick={() => setDraft(STARTER)} title="5M hacim $2k, TVL $5k, MCAP $100k–$50M, base fee ≥ %0,5">Starter</button>
-            {saved.map((x) => (
-              <span key={x.name} className="chip">
-                <button className="btn btn-sm btn-ghost" onClick={() => setDraft({ ...NOF, ...x.f })}>{x.name}</button>
-                <button className="btn btn-sm btn-ghost" aria-label="Sil" onClick={() => store(saved.filter((y) => y.name !== x.name))}>✕</button>
-              </span>
-            ))}
-            <button
-              className="btn btn-sm"
-              onClick={() => {
-                const name = window.prompt("Preset adı")?.trim();
-                if (name) store([...saved.filter((y) => y.name !== name), { name: name.slice(0, 24), f: Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, conv(v)])) as unknown as Filters }]);
-              }}
-            >Save</button>
-          </div>
-          <div className="pop-foot">
-            <button className="btn" onClick={() => (setDraft(NOF), setF(NOF), setOpen(false))}>Clear</button>
-            <button className="btn btn-primary" onClick={() => (setF(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, conv(v)])) as unknown as Filters), setOpen(false))}>Apply</button>
-          </div>
-        </div>
+    <div className="st">
+      <span className="st-label">{label}</span>
+      {value === null ? <span className="sk sk-line" style={{ width: 70 }} /> : <span className={`st-value ${t ?? ""}`}>{t && <span className="dot" />} {value}</span>}
+      {hint && <span className="muted small mono">{hint}</span>}
+      {meter !== undefined && (
+        <span className="meter">
+          <span style={{ width: `${meter * 100}%` }} className={meter >= 0.9 ? "hot" : ""} />
+        </span>
       )}
     </div>
+  );
+}
+
+function Kpi({ label, value, foot, big, chart }: { label: string; value: React.ReactNode; foot?: React.ReactNode; big?: boolean; chart?: Array<{ day: string; value: number | null }> }) {
+  return (
+    <div className={`card kpi ${big ? "kpi-hero" : ""}`}>
+      <span className="kpi-label">{label}</span>
+      {value === null ? <span className="sk sk-big" /> : <span className={big ? "kpi-big" : "kpi-value"}>{value}</span>}
+      {foot && <span className="kpi-foot muted small">{foot}</span>}
+      {chart && <Bars days={chart} />}
+    </div>
+  );
+}
+
+function Bars({ days }: { days: Array<{ day: string; value: number | null }> }) {
+  const max = Math.max(1e-9, ...days.map((d) => Math.abs(d.value ?? 0)));
+  return (
+    <div className="bars" aria-hidden>
+      {days.map((d) => (
+        <span key={d.day} title={`${d.day}: ${d.value === null ? "veri eksik" : d.value.toFixed(4)}`}>
+          <i className={(d.value ?? 0) >= 0 ? "up" : "down"} style={{ height: `${Math.max(4, (Math.abs(d.value ?? 0) / max) * 100)}%` }} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function RangePill({ p }: { p: PfPosition }) {
+  if (!p.range) return <span className="badge hide-sm">—</span>;
+  return (
+    <span className={`badge hide-sm ${p.range.inRange ? "badge-pos" : "badge-warn"}`} title={`${p.range.lowerPct.toFixed(1)}% … +${p.range.upperPct.toFixed(1)}%`}>
+      <span className="dot" /> {p.range.inRange ? "In range" : "Out of range"}
+    </span>
   );
 }
