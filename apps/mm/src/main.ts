@@ -19,7 +19,7 @@ import {
   readPassphraseFile,
 } from "@binflip/core";
 import { AccountWatcher } from "./accountWatcher.js";
-import { LiveMm } from "./live.js";
+import { LiveMm, waitAtMost } from "./live.js";
 import { serviceTick } from "./tick.js";
 import { leaderEvents, liveOpenAllowed } from "./leaderEvents.js";
 import { LeaderFeed, feedStateFile, pollAll } from "./leaderFeed.js";
@@ -132,6 +132,7 @@ await runService("mm", async ({ config, log }) => {
       priorityMicroLamports: cfg.priorityMicroLamports,
       stale: staleNow,
       idleSec: cfg.idleExitSec || undefined,
+      maxLossLamports: cfg.maxLossLamports || undefined,
       closeEmptyAccountsMs: cfg.closeEmptyAccountsMin ? cfg.closeEmptyAccountsMin * 60_000 : undefined,
       stateFile: path.join(OUT_DIR, "live-state.json"),
       killFile: process.env.MM_KILL_FILE ?? path.join(OUT_DIR, "STOP"),
@@ -139,7 +140,7 @@ await runService("mm", async ({ config, log }) => {
       sellFile: process.env.MM_SELL_FILE ?? path.join(OUT_DIR, "SELL.json"),
     }, log, (kind, obj) => write(kind, obj));
     const balance = await conn.getBalance(owner);
-    log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions }, "LIVE: mm will send transactions");
+    log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions, maxLossSol: cfg.maxLossLamports ? Number(cfg.maxLossLamports) / 1e9 : "off" }, "LIVE: mm will send transactions");
   }
   const binSteps = new Map<string, number>();
 
@@ -210,7 +211,14 @@ await runService("mm", async ({ config, log }) => {
         const cmp = shadow.onLeaderRebalance({ position: ev.position, pool: ev.pool, binStep: bs, t, slot: tx.slot, active: ev.active, old: ev.old, next: ev.next });
         write("compare", { sig: info.signature, late: info.late || undefined, ...cmp });
       } else if (ev.kind === "close") {
-        await live?.onLeaderClose(ev.position); // persists the close intent before returning
+        if (live) {
+          // The close intent is persisted synchronously inside the call (before its first await). The
+          // close itself (and the sale after it) is waited for only briefly: up to ~4 min on a slow
+          // chain would hold up every followed wallet's feed, and opens are copied only while fresh.
+          const closing = live.onLeaderClose(ev.position);
+          closing.catch((err) => log.warn({ err: (err as Error).message, position: ev.position }, "live: close failed (retried by the tick)"));
+          if (!(await waitAtMost(closing, cfg.closeWaitMs))) write("live", { t: Math.floor(Date.now() / 1000), kind: "close_continues_in_background", leaderPosition: ev.position, waitedMs: cfg.closeWaitMs });
+        }
         const closed = shadow.onClose(ev.position, t);
         if (closed) {
           write("leader", { t, sig: info.signature, leader: feeds.length > 1 ? LEADER : undefined, kind: "close", position: ev.position });
@@ -317,7 +325,10 @@ await runService("mm", async ({ config, log }) => {
       (kind, obj) => write(kind, obj),
     )
     : null;
-  for (const l of discovery?.foundWallets ?? []) { follow(l.dest, l.sig); addedAt.set(l.dest, l.addedAt); }
+  // A found wallet whose feed file is missing starts from its funding only if that is recent (as when it
+  // is found): from an old funding it would page through hours of a busy wallet's history, holding up
+  // the other feeds, to replay opens too old to copy. Its copies' closes are covered by the chain check.
+  for (const l of discovery?.foundWallets ?? []) { follow(l.dest, Date.now() / 1000 - l.t < 600 ? l.sig : undefined); addedAt.set(l.dest, l.addedAt); }
   for (const f of feeds) if (f.discardedFrom) log.warn({ leader: f.state.leader, stateOf: f.discardedFrom }, "leader feed state belonged to another wallet: not used, following from now (old file kept as .bak)");
   const feedSum = (fn: (f: LeaderFeed) => number) => feeds.reduce((a, f) => a + fn(f), 0);
   const pollLeader = async () => {

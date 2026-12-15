@@ -61,6 +61,13 @@ export interface LiveOptions {
    * open or sale uses, at most this often (ms). Off when unset.
    */
   closeEmptyAccountsMs?: number;
+  /**
+   * Loss limit (lamports, 0/unset = off): when the realized net of closed copies (position_result,
+   * rent of our own token accounts excluded: it comes back when they are closed) falls this far
+   * below its level at the last resume, the kill file is written: no new opens, closes go on.
+   * Deleting the kill file resumes with a fresh budget (LP Agent's fund protection works the same way).
+   */
+  maxLossLamports?: bigint;
 }
 
 interface OurPosition {
@@ -93,6 +100,10 @@ interface OurPosition {
    * so tokens land in the wallet; their net amount is sold together with the close.
    */
   moveSigs?: string[];
+  /** Signatures of the open that created the position (for its result; older state files: none). */
+  openSigs?: string[];
+  /** Signatures of our moves that landed with an error: they paid fees (for the result). */
+  failedSigs?: string[];
 }
 
 /**
@@ -125,6 +136,46 @@ interface PendingSale {
   inFlight?: { sigs: SentSig[]; route: "jupiter" | "pool"; requested: string; sentAt: number };
   /** Route for the next attempt; a route is changed only after the previous swap is known NOT to have landed. */
   route?: "jupiter" | "pool";
+  /** For the position's result: open and failed-move signatures, when it was opened, every swap signature. */
+  openSigs?: string[];
+  failedSigs?: string[];
+  openedAt?: number;
+  saleSigs?: string[];
+}
+
+/**
+ * A closed copy whose result (SOL in and out over all its transactions) is still to be read.
+ * Persisted in the same save that ends its sale, so a restart cannot lose it.
+ */
+interface PendingResult {
+  position: string;
+  leaderPosition: string;
+  pool: string;
+  mintX: string;
+  openedAt?: number;
+  closedAt: number;
+  /** false: some of the position's transactions are unknown to us (closed outside the bot, older state). */
+  complete: boolean;
+  why?: string;
+  sigs: string[];
+  /** Raw token units still owed by the sale when it ended (0 when everything was sold). */
+  unsold: string;
+  moves: number;
+  tries: number;
+  nextAt: number;
+}
+
+/** What one copy did to the wallet, read from its confirmed transactions (fee payer = us, index 0). */
+export interface PositionResult {
+  /** SOL balance change over every transaction of the position (lamports). */
+  netLamports: bigint;
+  /** Network + priority fees paid by those transactions. */
+  feeLamports: bigint;
+  /** Rent of our token accounts these transactions created: comes back when the empty account is closed. */
+  rentHeldLamports: bigint;
+  /** Transactions read / not found (never landed). */
+  read: number;
+  missing: number;
 }
 
 /**
@@ -151,6 +202,18 @@ const PREP_TIMEOUT_MS = 45_000;
 const SEND_TIMEOUT_MS = 150_000;
 
 class TimeoutError extends Error {}
+
+/**
+ * Wait for `p` at most `ms`; it keeps running after that. True if it settled in time. For the
+ * leader feed: a copy's close (and its sale) must not hold up the reading of the leader's next
+ * transactions, whose opens are only copied while they are fresh.
+ */
+export async function waitAtMost(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = p.then(() => true, () => true);
+  const late = new Promise<boolean>((r) => { timer = setTimeout(() => r(false), ms); });
+  return Promise.race([settled, late]).finally(() => clearTimeout(timer));
+}
 function withTimeout<T>(p: Promise<T>, ms: number, what: string, onTimeout?: () => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const t = new Promise<never>((_, rej) => {
@@ -197,6 +260,10 @@ export class LiveMm {
   private readonly opening = new Map<string, OpeningRecord>(); // broadcast, outcome unknown (persisted)
   private readonly sales = new Map<string, PendingSale>(); // owed after a confirmed close (persisted), by our position
   private readonly selling = new Set<string>();
+  private readonly results = new Map<string, PendingResult>(); // closed copies whose result is still to be read (persisted)
+  /** Realized net of closed copies (complete results only, token-account rent excluded), and its level at the last resume. */
+  private realized = { lamports: 0n, positions: 0, base: 0n };
+  private resulting = false;
   private readonly settleAt = new Map<string, number>(); // our position → next allowed outcome lookup (ms)
   /** One action at a time per position: rebalance, close and outcome lookups run in this chain. */
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -215,12 +282,15 @@ export class LiveMm {
     private readonly record: (kind: string, obj: Record<string, unknown>) => void,
   ) {
     if (fs.existsSync(opts.stateFile)) {
-      const raw = JSON.parse(fs.readFileSync(opts.stateFile, "utf8")) as OurPosition[] | { positions: OurPosition[]; opening: OpeningRecord[]; sales?: PendingSale[] };
-      const st = Array.isArray(raw) ? { positions: raw, opening: [] } : raw;
+      type Saved = { positions: OurPosition[]; opening: OpeningRecord[]; sales?: PendingSale[]; results?: PendingResult[]; realized?: { lamports: string; positions: number; base: string } };
+      const raw = JSON.parse(fs.readFileSync(opts.stateFile, "utf8")) as OurPosition[] | Saved;
+      const st: Saved = Array.isArray(raw) ? { positions: raw, opening: [] } : raw;
       for (const p of st.positions) this.ours.set(p.leaderPosition, upgradePosition(p));
       for (const o of st.opening ?? []) this.opening.set(o.leaderPosition, { ...upgradePosition(o), sigs: o.sigs.map(asSentSig) });
-      for (const x of ("sales" in st ? st.sales : undefined) ?? []) this.sales.set(x.position, upgradeSale(x));
-      log.warn({ positions: this.ours.size, opening: this.opening.size, sales: this.sales.size }, "live: restored state (opens with unknown outcome are resolved from chain)");
+      for (const x of st.sales ?? []) this.sales.set(x.position, upgradeSale(x));
+      for (const r of st.results ?? []) this.results.set(r.position, { ...r, nextAt: 0 });
+      if (st.realized) this.realized = { lamports: BigInt(st.realized.lamports), positions: st.realized.positions, base: BigInt(st.realized.base) };
+      log.warn({ positions: this.ours.size, opening: this.opening.size, sales: this.sales.size, results: this.results.size }, "live: restored state (opens with unknown outcome are resolved from chain)");
     }
   }
 
@@ -243,6 +313,11 @@ export class LiveMm {
       oldestSaleSec: age([...this.sales.values()].map((x) => x.since)),
       oldestOpeningSec: age([...this.opening.values()].map((o) => o.sentAt)),
       reservedLamports: this.reservedTotal().toString(),
+      resultsPending: this.results.size,
+      realizedLamports: this.realized.lamports.toString(),
+      realizedPositions: this.realized.positions,
+      /** realized net since the last resume (what the loss limit compares) */
+      sinceResumeLamports: (this.realized.lamports - this.realized.base).toString(),
     };
     return { ...s, idle: s.open + s.opening + s.preparing + s.salesOwed === 0 };
   }
@@ -261,7 +336,10 @@ export class LiveMm {
   }
 
   private save(): void {
-    const st = { positions: [...this.ours.values()], opening: [...this.opening.values()], sales: [...this.sales.values()] };
+    const st = {
+      positions: [...this.ours.values()], opening: [...this.opening.values()], sales: [...this.sales.values()], results: [...this.results.values()],
+      realized: { lamports: this.realized.lamports.toString(), positions: this.realized.positions, base: this.realized.base.toString() },
+    };
     fs.writeFileSync(this.opts.stateFile + ".tmp", JSON.stringify(st, null, 1));
     fs.renameSync(this.opts.stateFile + ".tmp", this.opts.stateFile);
   }
@@ -445,7 +523,8 @@ export class LiveMm {
     }
     const now = Math.floor(Date.now() / 1000);
     if (exists) {
-      const { sigs, sentAt, spend: _spend, ...p } = rec; // p keeps closeRequested: persisted with the position
+      const { sigs, sentAt, spend: _spend, ...rest } = rec; // keeps closeRequested: persisted with the position
+      const p: OurPosition = { ...rest, openSigs: sigs.map((x) => x.sig) };
       this.opening.delete(rec.leaderPosition);
       this.reservations.delete(rec.leaderPosition);
       this.ours.set(rec.leaderPosition, p);
@@ -620,7 +699,10 @@ export class LiveMm {
       await this.syncRange(p, "rebalance_confirmed");
       return "settled";
     } else {
-      // rebalanceOne is a single tx, so "some confirmed" does not occur; anything else did not move us
+      // rebalanceOne is a single tx, so "some confirmed" does not occur; anything else did not move us.
+      // One that landed with an error paid its fee: kept for the position's result.
+      const failed = f.sigs.filter((_, i) => out[i] === "failed").map((x) => x.sig);
+      if (failed.length) (p.failedSigs ??= []).push(...failed);
       this.record("live", { t, kind: "rebalance_not_landed", position: p.position, pool: p.pool, sigs: f.sigs.map((x) => x.sig), outcomes: out });
     }
     p.rebalanceInFlight = undefined;
@@ -732,7 +814,17 @@ export class LiveMm {
     return this.sales.size;
   }
 
+  /** Was the kill file there at the last look? Its removal is a resume: the loss budget starts afresh. */
+  private killSeen: boolean | undefined;
+
   async checkIdle(now: number): Promise<void> {
+    const killed = fs.existsSync(this.opts.killFile);
+    if (this.killSeen === true && !killed && this.realized.base !== this.realized.lamports) {
+      this.realized.base = this.realized.lamports;
+      this.save();
+      this.record("live", { t: now, kind: "loss_budget_reset", why: "kill_file_removed", realizedLamports: this.realized.lamports.toString() });
+    }
+    this.killSeen = killed;
     // CLOSE_ALL first, before anything that can wait on RPC: every position's close intent is
     // persisted at once (a stuck sale or a slow recovery must not keep it from being recorded).
     const closeAll = fs.existsSync(this.opts.closeAllFile);
@@ -756,7 +848,7 @@ export class LiveMm {
     }
     // Sales start now and run alongside the closes below; closes never wait for them. The tick waits
     // for them at the END, bounded (a sale stuck on RPC keeps running, one per position).
-    const sales = this.retrySales(now);
+    const sales = Promise.allSettled([this.retrySales(now), this.processResults(now).catch((err) => this.log.warn({ err: (err as Error).message }, "live: result pass failed"))]);
     for (const p of [...this.ours.values()]) {
       if (p.closing) continue;
       // A rebalance in flight is resolved here too: the price may have come back, so no tick
@@ -836,7 +928,8 @@ export class LiveMm {
     const t = Math.floor(Date.now() / 1000);
     const done = async (kind: string, sigs: string[]) => {
       // One atomic save: the position (with its close intent) goes, the owed sale comes.
-      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0" });
+      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0", openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt, saleSigs: [] });
+      else this.queueResult({ leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, closeSigs: p.closeSigs ?? [], moveSigs: p.moveSigs, openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt }, t, 0n, p.closeSigs?.length ? undefined : "closed_outside_bot");
       this.ours.delete(p.leaderPosition); // the only place a close intent is cleared
       this.save();
       this.record("live", { t, kind, reason, position: p.position, pool: p.pool, sigs });
@@ -864,6 +957,102 @@ export class LiveMm {
       // retried by the next tick (the intent is persisted); a recorded signature is resolved first
       this.record("live", { t, kind: "close_failed", reason, position: p.position, pool: p.pool, error: String((err as Error).message).slice(0, 300) });
     }
+  }
+
+  // ── results ───────────────────────────────────────────────────────────────────
+  /** Called in the same save that ends a copy's sale (or its close, when there is nothing to sell). */
+  private queueResult(
+    x: { leaderPosition: string; position: string; pool: string; mintX: string; closeSigs: SentSig[]; moveSigs?: string[]; openSigs?: string[]; failedSigs?: string[]; openedAt?: number; saleSigs?: string[] },
+    closedAt: number,
+    unsold: bigint,
+    why?: string,
+  ): void {
+    const reason = why ?? (x.openSigs?.length ? undefined : "open_unknown");
+    const sigs = [...new Set([...(x.openSigs ?? []), ...(x.moveSigs ?? []), ...(x.failedSigs ?? []), ...x.closeSigs.map((c) => c.sig), ...(x.saleSigs ?? [])])];
+    this.results.set(x.position, {
+      position: x.position, leaderPosition: x.leaderPosition, pool: x.pool, mintX: x.mintX, openedAt: x.openedAt, closedAt,
+      complete: reason === undefined, why: reason, sigs, unsold: unsold.toString(), moves: x.moveSigs?.length ?? 0, tries: 0, nextAt: 0,
+    });
+  }
+
+  /**
+   * Read what one copy's transactions did to the wallet. A signature that is not found did not land
+   * (an expired first attempt, say); a confirmed one may not be readable for a moment, so the caller
+   * retries a result with missing transactions a few times before taking it as final.
+   */
+  private async readResult(sigs: string[], mint: string): Promise<PositionResult> {
+    const me = this.owner.toBase58();
+    let net = 0n, fee = 0n, rent = 0n, read = 0, missing = 0;
+    const txs: Array<Awaited<ReturnType<typeof this.builder.connection.getTransaction>>> = [];
+    for (let i = 0; i < sigs.length; i += 5) {
+      txs.push(...(await Promise.all(sigs.slice(i, i + 5).map((sig) => this.builder.connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })))));
+    }
+    for (const tx of txs) {
+      if (!tx?.meta) { missing++; continue; }
+      read++;
+      const m = tx.meta;
+      net += BigInt(m.postBalances[0] ?? 0) - BigInt(m.preBalances[0] ?? 0); // we pay every fee: index 0
+      fee += BigInt(m.fee ?? 0);
+      // a token account of ours for this mint created here (it did not exist before): its rent comes back when it is closed
+      for (const b of m.postTokenBalances ?? []) {
+        const i = (b as { accountIndex?: number }).accountIndex;
+        if (b.mint !== mint || b.owner !== me || i === undefined) continue;
+        if ((m.preBalances[i] ?? 0) === 0 && (m.postBalances[i] ?? 0) > 0) rent += BigInt(m.postBalances[i]!);
+      }
+    }
+    return { netLamports: net, feeLamports: fee, rentHeldLamports: rent, read, missing };
+  }
+
+  /** Read due results (one pass at a time); count complete ones toward the realized net and the loss limit. */
+  private async processResults(now: number): Promise<void> {
+    if (this.resulting) return;
+    this.resulting = true;
+    try {
+      for (const r of [...this.results.values()]) {
+        if (now < r.nextAt || !this.results.has(r.position)) continue;
+        let res: PositionResult;
+        try {
+          res = await withTimeout(this.readResult(r.sigs, r.mintX), PREP_TIMEOUT_MS, "result read");
+        } catch (err) {
+          r.tries++;
+          r.nextAt = now + 30;
+          if (r.tries < 10) { this.save(); continue; }
+          this.results.delete(r.position);
+          this.save();
+          this.record("live", { t: now, kind: "position_result_failed", position: r.position, error: String((err as Error).message).slice(0, 300) });
+          continue;
+        }
+        if (res.missing && r.tries < 3) { r.tries++; r.nextAt = now + 30; this.save(); continue; } // maybe not readable yet
+        const exRent = res.netLamports + res.rentHeldLamports;
+        this.results.delete(r.position);
+        if (r.complete) { this.realized.lamports += exRent; this.realized.positions++; }
+        this.save();
+        this.record("live", {
+          t: now, kind: "position_result", complete: r.complete, why: r.why, position: r.position, leaderPosition: r.leaderPosition, pool: r.pool, mint: r.mintX,
+          openedAt: r.openedAt ?? null, closedAt: r.closedAt, holdSec: r.openedAt !== undefined ? r.closedAt - r.openedAt : null, moves: r.moves,
+          lotLamports: this.opts.lotLamports.toString(), netLamports: res.netLamports.toString(), netExRentLamports: exRent.toString(),
+          rentHeldLamports: res.rentHeldLamports.toString(), feeLamports: res.feeLamports.toString(), txs: r.sigs.length, read: res.read, missing: res.missing, unsold: r.unsold,
+          realizedLamports: this.realized.lamports.toString(), sinceResumeLamports: (this.realized.lamports - this.realized.base).toString(),
+        });
+        this.checkLossLimit(now);
+      }
+    } finally {
+      this.resulting = false;
+    }
+  }
+
+  /** Loss limit (opts.maxLossLamports): write the kill file once the realized net since the last resume is too low. */
+  private checkLossLimit(now: number): void {
+    const max = this.opts.maxLossLamports;
+    if (!max || max <= 0n) return;
+    const since = this.realized.lamports - this.realized.base;
+    if (since > -max) return;
+    if (fs.existsSync(this.opts.killFile)) return; // already stopped: the budget restarts when it is removed
+    this.killSeen = true;
+    fs.writeFileSync(this.opts.killFile, JSON.stringify({ reason: "loss_limit", t: now, sinceResumeLamports: since.toString(), maxLossLamports: max.toString() }) + "\n");
+    this.save();
+    this.record("live", { t: now, kind: "loss_limit_hit", sinceResumeLamports: since.toString(), maxLossLamports: max.toString(), killFile: this.opts.killFile });
+    this.log.warn({ sinceResumeSol: Number(since) / 1e9, maxLossSol: Number(max) / 1e9 }, "live: loss limit reached, no new opens until the kill file is removed (closes go on)");
   }
 
   private retrySales(now: number): Promise<unknown> {
@@ -967,6 +1156,7 @@ export class LiveMm {
       if (!f) return true;
       const r = await this.swapOutcome(f.sigs, x.mintX);
       if (!r) return false;
+      (x.saleSigs ??= []).push(...f.sigs.map((s) => s.sig)); // landed or not: a failed swap paid its fee
       if (r.landed) {
         x.sold = (BigInt(x.sold) + r.sold).toString();
         this.record("live", { t, kind: "sell", via: f.route, mint: x.mintX, position, requested: f.requested, amount: r.sold.toString(), outLamports: r.solIn.toString(), sigs: f.sigs.map((s) => s.sig), owed: x.amount === undefined ? null : (BigInt(x.amount) - BigInt(x.sold)).toString() });
@@ -1004,6 +1194,7 @@ export class LiveMm {
         if (!x.closeSigs.length) {
           // closed by someone else / before close signatures were recorded: amount unknown, sell nothing
           this.sales.delete(position);
+          this.queueResult(x, t, 0n, "closed_outside_bot");
           this.save();
           this.record("live", { t, kind: "sell_skipped", reason: "unknown_close_amount", mint: x.mintX, position });
           return;
@@ -1013,6 +1204,7 @@ export class LiveMm {
         if (d.confirmed === 0) {
           // none of our close txs landed: the position was closed by something else, amount unknown
           this.sales.delete(position);
+          this.queueResult(x, t, 0n, "no_confirmed_close");
           this.save();
           this.record("live", { t, kind: "sell_skipped", reason: "no_confirmed_close", mint: x.mintX, position });
           return;
@@ -1031,6 +1223,7 @@ export class LiveMm {
       const owed = BigInt(x.amount) - BigInt(x.sold);
       if (owed <= 0n) {
         this.sales.delete(position);
+        if (!x.manual) this.queueResult(x, t, 0n);
         this.save();
         this.record("live", { t, kind: "sell_done", mint: x.mintX, position, amount: x.amount, sold: x.sold, tries: x.tries });
         return;

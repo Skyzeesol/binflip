@@ -40,6 +40,10 @@ export interface MmConfig {
   funderLookbackSec: number;
   /** At most this many wallets followed at once (configured + found); over it the least active idle one is dropped. */
   leadersMax: number;
+  /** Live loss limit (LiveOptions.maxLossLamports); 0 = off. */
+  maxLossLamports: bigint;
+  /** How long the leader feed waits for a copy's close before reading on (the close goes on). */
+  closeWaitMs: number;
 }
 
 export class ConfigError extends Error {}
@@ -123,6 +127,8 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     funderPollMs: int("MM_LEADER_FUNDER_POLL_MS", 30_000, 5_000, 600_000),
     funderLookbackSec: int("MM_LEADER_FUNDER_LOOKBACK_H", 24, 0, 168) * 3600,
     leadersMax: int("MM_LEADERS_MAX", 4, 1, 6),
+    maxLossLamports: env.MM_MAX_LOSS_SOL === "0" ? 0n : sol("MM_MAX_LOSS_SOL", 0, 0.01, 1000),
+    closeWaitMs: int("MM_CLOSE_WAIT_MS", 15_000, 0, 300_000),
   };
   if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);
