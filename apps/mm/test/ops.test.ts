@@ -40,6 +40,12 @@ describe("settings are validated before anything starts", () => {
     expect(() => parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: A })).toThrow(/also a followed leader/);
     expect(() => parseMmConfig({ MM_LEADERS: `${A},${F}`, MM_LEADERS_MAX: "1" })).toThrow(/MM_LEADERS_MAX/);
   });
+  it("loss limit off by default; the close wait is bounded", () => {
+    expect(parseMmConfig({})).toMatchObject({ maxLossLamports: 0n, closeWaitMs: 15_000 });
+    expect(parseMmConfig({ MM_MAX_LOSS_SOL: "0.15" }).maxLossLamports).toBe(150_000_000n);
+    expect(parseMmConfig({ MM_MAX_LOSS_SOL: "0" }).maxLossLamports).toBe(0n);
+    expect(() => parseMmConfig({ MM_MAX_LOSS_SOL: "-1" })).toThrow(/MM_MAX_LOSS_SOL/);
+  });
   it("defaults are valid and typed", () => {
     const c = parseMmConfig({});
     expect(c).toMatchObject({ maxPositions: 3, lotLamports: 100_000_000n, reserveLamports: 150_000_000n, live: false, commitment: "processed" });

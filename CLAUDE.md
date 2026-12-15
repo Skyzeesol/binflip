@@ -616,3 +616,16 @@ Kullanıcı: İlginç (BviQ) market-making motorunun adı **SkySpeedBot** (eski 
   - Doğrulama: testler 135/135; gerçek zincirde 4Xyz bulundu, yanlış ekleme yok.
   - **Kullanıcı kararı (15 Ara):** pilot boşken kurulur, kullanıcıya ayrıca sorulmaz.
 - **Zincir çekimleri** artık sunucu oturumunda Helius ile yapılıyor: `research/ilginc/chain/{botscan,deltas,leader_lag}.mjs` + `pilot_positions.py`, çalıştırıcı `~/ilginc/tmp/pilot_pull.sh`, çıktı `~/ilginc/answers/pilot-<tarih>/`. 1.721 işlem 67 saniyede çekildi, sonuç buluttakiyle aynı. Gölge servis 6 Aralık'tan beri public RPC kullanıyor.
+
+## 37. SkySpeedBot incelemesi (15 Aralık 2026, `mm/review-fixes`, pilota kurulmadı)
+
+Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alınamayan adımlardan önce bana sor." `apps/mm` baştan sona okundu. Dal `research/ilginc`'e henüz birleştirilmedi (pilot güncellemesi `git pull` ile bunu da alacağı için kullanıcı onayı bekleniyor).
+- **Düzeltme (lider akışı):** liderin kapanışında akış, kopyanın kapanışını ve satışını bekliyordu (yavaş zincirde ~4 dk'ya kadar). Bu sırada izlenen bütün cüzdanların işlemleri okunmuyordu; açılışlar ise sadece 2 dk taze kaldıkça kopyalanıyor. Artık en fazla `MM_CLOSE_WAIT_MS` (15 sn) bekleniyor, kapanış arka planda sürüyor (`close_continues_in_background`). Kapanış niyeti eskisi gibi ilk await'ten önce diske yazılıyor.
+- **Yeni: `position_result`.** Her kapanan kopyanın sonucu kendi işlemlerinden okunuyor: açılış, taşımalar, hatalı taşımalar, kapanış ve satışlar. Kaydedilenler: net, ücretler ve açılan token hesabının kirası (ayrı). Liste kalıcı, okuma tekrar deneniyor. Pilotun iki gerçek pozisyonunda zincir çekimiyle birebir aynı çıktı (−0,001416053 / −0,018498079 SOL). Token-2022 hesap kirası da doğru ayrıldı. Özet aracı: `node apps/mm/dist/results.js 7`.
+- **Yeni: zarar sınırı `MM_MAX_LOSS_SOL`** (varsayılan kapalı). Son devamdan beri gerçekleşen net bu sınırın altına düşerse `STOP` yazılır: girişler durur, çıkışlar devam eder. `STOP` silinince sayaç sıfırlanır.
+- **Küçük düzeltme:** feed dosyası kaybolan bulunmuş bir cüzdan, fonlaması taze değilse "şu andan" izleniyor.
+- **Bulgular (pilot 26 Kas → 14 Ara, zincirden):**
+  - İşlem ücretleri toplam 0,0115 SOL, yani net zararın (−0,206) ~%5'i.
+  - Başarısız taşıma oranı %7,6 (114/1.495), maliyeti 0,0007 SOL.
+  - Zarar piyasa tarafından geliyor (envanter/satış), koddan değil.
+- Testler 146/146.

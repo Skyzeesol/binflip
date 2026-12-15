@@ -116,6 +116,19 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 | `sell_amount` | Kapanıştan sonra satılacak miktar: `fromClose` (kapanıştan çıkan) + `fromMoves` (taşımalarda claim edilip cüzdanda kalan fee token'ları) |
 | `accounts_closed` | Kullanılmayan mint'lerin boş token hesapları kapatıldı, rent (`rentLamports`) cüzdana döndü. `MM_CLOSE_EMPTY_ACCOUNTS_MIN` (varsayılan 10 dk, 0 = kapalı) |
 | `leader_position_gone` | Liderin pozisyonu zincirde yok: lider kapatmış sayıldı (kaçırılan kapanış güvencesi) |
+| `position_result` | Kapanan kopyanın sonucu, kendi işlemlerinden (açılış, taşımalar, hatalı taşımalar, kapanış, satışlar) okunur: `netLamports` (cüzdanın SOL değişimi), `netExRentLamports` (bu işlemlerin açtığı token hesabının kirası hariç; hesap boşalınca `accounts_closed` ile geri döner), `feeLamports`, `holdSec`, `moves`, `unsold`. `complete: false` = pozisyonun bazı işlemlerini bilmiyoruz (elle kapatıldı ya da bu sürümden önce açıldı), sayılmaz |
+| `close_continues_in_background` | Lider kapattı; kapanış `MM_CLOSE_WAIT_MS` (15 sn) içinde bitmedi, arka planda sürüyor. Lider akışı bu arada diğer işlemleri okumaya devam eder |
+| `loss_limit_hit` / `loss_budget_reset` | Zarar sınırı (aşağıda) aşıldı, `STOP` yazıldı / `STOP` silindi, bütçe sıfırlandı |
+
+### Zarar sınırı (`MM_MAX_LOSS_SOL`, varsayılan kapalı)
+
+Kapanan kopyaların `netExRentLamports` toplamı, son devamdan beri `-MM_MAX_LOSS_SOL`'ün altına düşerse servis `mm-data/STOP` dosyasını yazar: yeni pozisyon açılmaz, açık pozisyonlar liderle kapanmaya devam eder (LP Agent'ın fon korumasıyla aynı). `STOP` silinince sayaç sıfırdan başlar. Toplam `live-status.json`'da: `realizedLamports`, `realizedPositions`, `sinceResumeLamports`. Satılmamış token'ın değeri sayılmaz.
+
+Kapanan kopyaların gün gün özeti (zincirden çekim gerekmeden, servisin kendi kayıtlarından):
+
+```bash
+docker compose -f docker-compose.mm.yml exec mm node apps/mm/dist/results.js 7
+```
 
 ## Lider cüzdanı değiştirmek / birden çok cüzdan izlemek
 

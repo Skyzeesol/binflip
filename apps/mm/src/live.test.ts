@@ -155,7 +155,8 @@ function setup(o: { maxPositions?: number; balanceSol?: number; dir?: string; ch
 }
 // distinct valid base58 public keys for fake position accounts
 const posAddr = (n: number) => new PublicKey(new Uint8Array(32).fill(n % 255 + 1)).toBase58();
-const kinds = (r: Record<string, unknown>[]) => r.map((x) => `${x.kind}${x.reason ? `:${x.reason}` : ""}`);
+// position results have their own tests (test/results.test.ts); these follow the open/close flow
+const kinds = (r: Record<string, unknown>[]) => r.filter((x) => x.kind !== "position_result").map((x) => `${x.kind}${x.reason ? `:${x.reason}` : ""}`);
 
 describe("LiveMm open/close races (no RPC, nothing sent)", () => {
   it("two concurrent leader opens with maxPositions=1 open only one", async () => {
