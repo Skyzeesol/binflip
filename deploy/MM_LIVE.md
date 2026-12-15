@@ -124,6 +124,12 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 
 Kapanan kopyaların `netExRentLamports` toplamı, son devamdan beri `-MM_MAX_LOSS_SOL`'ün altına düşerse servis `mm-data/STOP` dosyasını yazar: yeni pozisyon açılmaz, açık pozisyonlar liderle kapanmaya devam eder (LP Agent'ın fon korumasıyla aynı). `STOP` silinince sayaç sıfırdan başlar. Toplam `live-status.json`'da: `realizedLamports`, `realizedPositions`, `sinceResumeLamports`. Satılmamış token'ın değeri sayılmaz.
 
+Kapanan kopyaların gün gün özeti (zincirden çekim gerekmeden, servisin kendi kayıtlarından):
+
+```bash
+docker compose -f docker-compose.mm.yml exec mm node apps/mm/dist/results.js 7
+```
+
 ## Lider cüzdanı değiştirmek / birden çok cüzdan izlemek
 
 İlginç'in operatörü aynı anda iki bot cüzdanı kullanıyor ve zaman zaman yenilerine geçiyor (7 Aralık: BviQ → 9BeSx, HGhR → AhWZf). Yeni cüzdanları bulmak için `research/ilginc/rotation_watch.mjs` kullanılır.

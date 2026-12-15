@@ -157,3 +157,23 @@ describe("leader feed and closes", () => {
     expect(await waitAtMost(Promise.reject(new Error("x")), 1000)).toBe(true);
   });
 });
+
+describe("results report", () => {
+  it("sums complete results by day; incomplete ones are only counted", async () => {
+    const { summarize, readResults } = await import("../src/results.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mmrep-"));
+    const day = Date.UTC(2026, 11, 15) / 1000;
+    const row = (net: bigint, extra: Record<string, unknown> = {}) => JSON.stringify({
+      kind: "position_result", complete: true, closedAt: day + 3600, holdSec: 1800, moves: 6, lotLamports: "100000000",
+      netLamports: net.toString(), netExRentLamports: (net + 2_000_000n).toString(), feeLamports: "20000", unsold: "0", ...extra,
+    });
+    fs.writeFileSync(path.join(dir, "live.2026-12-15.jsonl"), [row(-3_000_000n), row(1_000_000n), row(-50_000_000n, { complete: false }), '{"kind":"open"}', "{torn"].join("\n"));
+    const rows = readResults(dir, 3, Date.UTC(2026, 11, 16));
+    expect(rows).toHaveLength(3);
+    const [s] = summarize(rows, () => "all");
+    expect(s).toMatchObject({ copies: 2, incomplete: 1, wins: 1, avgHoldMin: 30, avgMoves: 6, withUnsold: 0 });
+    expect(s!.netSol).toBeCloseTo(-0.002, 9);
+    expect(s!.netExRentSol).toBeCloseTo(0.002, 9);
+    expect(s!.perLotPct).toBeCloseTo(1, 9);
+  });
+});
