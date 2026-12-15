@@ -49,7 +49,11 @@ export class TokenInfoClient {
   constructor(
     readonly baseUrl = "https://lite-api.jup.ag/tokens/v2",
     readonly ttlMs = 5 * 60_000,
+    readonly dexUrl = "https://api.dexscreener.com/tokens/v1/solana",
   ) {}
+
+  /** Symbol/name/icon seen once never change: kept even after the TTL so a failed refresh still names the token. */
+  private names = new Map<string, { symbol: string; name: string | null; icon: string | null }>();
 
   async get(mint: string): Promise<TokenInfo> {
     const hit = this.cache.get(mint);
@@ -58,22 +62,91 @@ export class TokenInfoClient {
     if (!res.ok) throw new Error(`jupiter tokens HTTP ${res.status}`);
     const list = (await res.json()) as Array<Record<string, any>>;
     const t = list.find((x) => x.id === mint);
-    const info: TokenInfo = t
-      ? {
-          mint,
-          symbol: t.symbol ?? null,
-          name: t.name ?? null,
-          icon: typeof t.icon === "string" ? t.icon : null,
-          decimals: typeof t.decimals === "number" ? t.decimals : null,
-          organicScore: typeof t.organicScore === "number" ? t.organicScore : null,
-          mcapUsd: typeof t.mcap === "number" ? t.mcap : null,
-          volume24hUsd: t.stats24h ? (t.stats24h.buyVolume ?? 0) + (t.stats24h.sellVolume ?? 0) : null,
-          holders: typeof t.holderCount === "number" ? t.holderCount : null,
-          usdPrice: typeof t.usdPrice === "number" ? t.usdPrice : null,
-          createdAt: t.firstPool?.createdAt ? new Date(t.firstPool.createdAt) : t.createdAt ? new Date(t.createdAt) : null,
-        }
-      : { mint, symbol: null, organicScore: null, mcapUsd: null, volume24hUsd: null, holders: null, usdPrice: null, createdAt: null };
-    this.cache.set(mint, { at: Date.now(), info });
+    const info = t ? parseJupToken(t) : this.unknown(mint);
+    this.remember(info);
     return info;
   }
+
+  /**
+   * Many tokens at once (position lists): Jupiter search in batches of 50, then
+   * DexScreener for any mint Jupiter does not know (dead / delisted memecoins),
+   * then the last name ever seen. Never throws; unknown mints get symbol null.
+   */
+  async getMany(mints: string[]): Promise<Map<string, TokenInfo>> {
+    const out = new Map<string, TokenInfo>();
+    const need: string[] = [];
+    for (const m of new Set(mints.filter(Boolean))) {
+      const hit = this.cache.get(m);
+      if (hit && Date.now() - hit.at < this.ttlMs && hit.info.symbol) out.set(m, hit.info);
+      else need.push(m);
+    }
+    for (let i = 0; i < need.length; i += 50) {
+      const chunk = need.slice(i, i + 50);
+      try {
+        const res = await fetch(`${this.baseUrl}/search?query=${chunk.join(",")}`, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) continue;
+        for (const t of (await res.json()) as Array<Record<string, any>>) {
+          if (!chunk.includes(t.id)) continue;
+          const info = parseJupToken(t);
+          this.remember(info);
+          out.set(info.mint, info);
+        }
+      } catch {
+        /* fall through to DexScreener */
+      }
+    }
+    const missing = need.filter((m) => !out.get(m)?.symbol);
+    for (let i = 0; i < missing.length; i += 30) {
+      const chunk = missing.slice(i, i + 30);
+      try {
+        const res = await fetch(`${this.dexUrl}/${chunk.join(",")}`, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) continue;
+        for (const pair of (await res.json()) as Array<Record<string, any>>) {
+          for (const side of [pair.baseToken, pair.quoteToken]) {
+            const m = side?.address;
+            if (!m || !chunk.includes(m) || out.get(m)?.symbol || !side.symbol) continue;
+            const prev = out.get(m) ?? this.unknown(m);
+            const info: TokenInfo = { ...prev, symbol: String(side.symbol), name: side.name ?? prev.name ?? null, icon: prev.icon ?? (side === pair.baseToken && typeof pair.info?.imageUrl === "string" ? pair.info.imageUrl : null) };
+            this.remember(info);
+            out.set(m, info);
+          }
+        }
+      } catch {
+        /* names below */
+      }
+    }
+    for (const m of need) {
+      if (out.get(m)?.symbol) continue;
+      const known = this.names.get(m);
+      out.set(m, known ? { ...(out.get(m) ?? this.unknown(m)), ...known } : (out.get(m) ?? this.unknown(m)));
+    }
+    return out;
+  }
+
+  private unknown(mint: string): TokenInfo {
+    const n = this.names.get(mint);
+    return { mint, symbol: n?.symbol ?? null, name: n?.name ?? null, icon: n?.icon ?? null, organicScore: null, mcapUsd: null, volume24hUsd: null, holders: null, usdPrice: null, createdAt: null };
+  }
+
+  private remember(info: TokenInfo) {
+    this.cache.set(info.mint, { at: Date.now(), info });
+    if (info.symbol) this.names.set(info.mint, { symbol: info.symbol, name: info.name ?? null, icon: info.icon ?? null });
+    if (this.cache.size > 20_000) this.cache.clear();
+  }
+}
+
+function parseJupToken(t: Record<string, any>): TokenInfo {
+  return {
+    mint: String(t.id),
+    symbol: t.symbol ?? null,
+    name: t.name ?? null,
+    icon: typeof t.icon === "string" ? t.icon : null,
+    decimals: typeof t.decimals === "number" ? t.decimals : null,
+    organicScore: typeof t.organicScore === "number" ? t.organicScore : null,
+    mcapUsd: typeof t.mcap === "number" ? t.mcap : null,
+    volume24hUsd: t.stats24h ? (t.stats24h.buyVolume ?? 0) + (t.stats24h.sellVolume ?? 0) : null,
+    holders: typeof t.holderCount === "number" ? t.holderCount : null,
+    usdPrice: typeof t.usdPrice === "number" ? t.usdPrice : null,
+    createdAt: t.firstPool?.createdAt ? new Date(t.firstPool.createdAt) : t.createdAt ? new Date(t.createdAt) : null,
+  };
 }

@@ -29,11 +29,7 @@ export function registerOverview(app: FastifyInstance<any, any, any, any>, db: D
   const tokens = new TokenInfoClient();
   const symbolOf = async (mint: string | null) => {
     if (!mint) return null;
-    try {
-      return (await tokens.get(mint)).symbol ?? null;
-    } catch {
-      return null;
-    }
+    return (await tokens.getMany([mint])).get(mint)?.symbol ?? null;
   };
 
   app.get("/v1/overview", async (req) => {

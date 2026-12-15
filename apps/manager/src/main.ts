@@ -1,6 +1,7 @@
 import { Queue } from "bullmq";
 import { SmartLpIndexer } from "./smartLp.js";
 import { syncLedgers } from "./ledgerSync.js";
+import { AdoptionGate, creationSignature } from "./adopt.js";
 import { Redis } from "ioredis";
 import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { PublicKey } from "@solana/web3.js";
@@ -109,8 +110,8 @@ await runService("manager", async ({ config, log }) => {
     if (running) return;
     running = true;
     try {
-      // Live only: find positions the user opened themselves in the bot wallet (~every 5 min).
-      if (!dryRun && ticks++ % Math.max(1, Math.round(300_000 / TICK_MS)) === 0) {
+      // Live only: find positions the user opened themselves in the bot wallet (~every 2 min).
+      if (!dryRun && ticks++ % Math.max(1, Math.round(120_000 / TICK_MS)) === 0) {
         await discoverManual(db, builder, log, notifyFn).catch((err) => log.warn({ err: (err as Error).message }, "discovery failed"));
       }
       moved = await manageAll(
@@ -440,28 +441,13 @@ async function manageLive(
  * in Phantom), and close our records of positions that vanished on chain.
  * PnL of an adopted position is measured from its value at adoption.
  */
+const adoption = new AdoptionGate();
+const botCreated = new Set<string>();
+const skippedSolX = new Set<string>();
+
 async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notify: (userId: string, text: string) => Promise<void>) {
   const wallets = await db.select().from(schema.agentWallets);
   for (const w of wallets) {
-    // While the executor is opening, rebalancing or closing something, the chain and our rows briefly
-    // disagree (position created, row not written yet). Scanning then would adopt our own copy as a
-    // "manual" position or mark a moving one closed: wait for the next round instead.
-    const [busy] = await db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(schema.txs)
-      .where(
-        and(
-          eq(schema.txs.userId, w.userId),
-          eq(schema.txs.dryRun, false),
-          inArray(schema.txs.kind, ["open", "add", "remove", "close", "rebalance", "flip", "compound"]),
-          inArray(schema.txs.status, ["planned", "submitted"]),
-          gte(schema.txs.createdAt, new Date(Date.now() - 15 * 60_000)),
-        ),
-      );
-    if ((busy?.n ?? 0) > 0) {
-      log.debug({ wallet: w.publicKey }, "discovery deferred: transactions in flight");
-      continue;
-    }
     const onChain = await builder.listPositions(new PublicKey(w.publicKey));
     // listPositions reads DLMM only: DAMM V2 rows must not be judged against it.
     const known = await db.select().from(schema.positions).where(and(eq(schema.positions.userId, w.userId), eq(schema.positions.dryRun, false), eq(schema.positions.protocol, "dlmm")));
@@ -474,6 +460,12 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
     for (const k of known) {
       if (k.state !== "ACTIVE" || !k.ourPosition || live.has(k.ourPosition)) continue;
       if (Date.now() - (k.openedAt?.getTime() ?? 0) < 5 * 60_000) continue;
+      // A rebalance (close + reopen) or close of this very position may be under way: its row is updated after.
+      const [moving] = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(schema.txs)
+        .where(and(eq(schema.txs.positionId, k.id), inArray(schema.txs.status, ["planned", "submitted"]), gte(schema.txs.createdAt, new Date(Date.now() - 30 * 60_000))));
+      if ((moving?.n ?? 0) > 0) continue;
       const account = await builder.connection.getAccountInfo(new PublicKey(k.ourPosition), "confirmed").catch(() => undefined);
       if (account !== null) continue; // still exists, or unreadable (undefined): leave it
       await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "closed_externally" }).where(eq(schema.positions.id, k.id));
@@ -482,10 +474,31 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
 
     const [m] = await db.select().from(schema.manualSettings).where(eq(schema.manualSettings.userId, w.userId));
     if (m && !m.enabled) continue;
+    // Judged per position (adopt.ts): seen unknown for 2+ min and not created by one of our own transactions.
+    const ready = new Set(adoption.seen(onChain.filter((p) => !byAddress.has(p.position)).map((p) => p.position)));
     for (const p of onChain) {
-      if (byAddress.has(p.position)) continue;
+      if (byAddress.has(p.position) || !ready.has(p.position) || botCreated.has(p.position)) continue;
+      const created = await creationSignature((before) =>
+        builder.connection.getSignaturesForAddress(new PublicKey(p.position), { before, limit: 1000 }, "confirmed"),
+      ).catch(() => null);
+      if (!created) continue; // history unreadable: try next scan
+      const [ours] = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(schema.txs)
+        .where(and(eq(schema.txs.userId, w.userId), sql`(${schema.txs.signature} = ${created} or ${schema.txs.plan}->'signatures' @> ${JSON.stringify([created])}::jsonb)`));
+      if ((ours?.n ?? 0) > 0) {
+        botCreated.add(p.position);
+        log.warn({ position: p.position, created }, "unrecorded position created by the bot itself (interrupted open?): not adopted as manual");
+        continue;
+      }
       const info = await builder.poolInfo(p.pool);
-      if (!info.solIsY) continue;
+      if (!info.solIsY) {
+        if (!skippedSolX.has(p.position)) {
+          skippedSolX.add(p.position);
+          await notify(w.userId, `⚠️ Bot cüzdanında ${p.pool.slice(0, 6)}… havuzunda bir pozisyon bulundu ama bu havuzda SOL ikinci token değil (SOL/X sırası); bu tür havuzlar henüz otomatik yönetilemiyor.`);
+        }
+        continue;
+      }
       const pb = await builder.positionBins(p.pool, p.position);
       const value = valueInY(pb.bins, info.activeBinId, info.binStep);
       const [row] = await db

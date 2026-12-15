@@ -689,3 +689,15 @@ Kullanıcı Overview → Needs attention'daki 16 saat / 1 gün önceki hataları
 - **Düzeltme (`apps/executor/src/deposit.ts`):** `DEPOSIT_SLIPPAGE_PCT = 5` (100 bin-step'te 5 bin, 20'de 25 bin) tüm kopya/panel açılış ve eklemelerinde. `sendRebuilding`: yatırmanın **ilk** işlemi fiyat kayması (6004/6003) ile düşerse hiçbir şeyi zincire gitmemiştir; yeni fiyattan yeniden kurulup en fazla 3 kez gönderilir. Parçalı bir yatırmanın sonraki parçası düşerse tekrar denenmez (çift yatırma olur). `sendAll` hataları `StepError(step)` ile sarıyor (mesaj aynı).
 - Flip/compound eklemeleri (management) ve reshape'in 5 bin toleransı değişmedi; onlar zaten sonraki turda yeniden deneniyor.
 - Needs attention: yarım kalanlar 3 gün, başarısızlar 24 saat görünür kalır.
+
+## 47. Token adları ve kendi açılan pozisyonların yönetime alınması (15 Aralık 2026)
+
+Kullanıcı: "geçmiş pozisyonlarda bazı coin'lerin adı gözükmüyor, kontrat adresi gözüküyor" ve "bu cüzdanı import edip Meteora'dan kendim pozisyon açıyorum; o pozisyonu otomatik yönetsin (ör. Staged Flip)".
+- **Token adları:** Portfolio her token için ayrı Jupiter isteği atıyordu (yüzlerce paralel istek). Hız sınırına takılanlar ve Jupiter'in artık listelemediği ölü memecoin'ler adres olarak görünüyordu. `TokenInfoClient.getMany`: Jupiter'e 50'lik toplu sorgu, bilinmeyenler için DexScreener (`tokens/v1/solana`, 30'luk), en son da bir kez görülmüş adın hafızası (TTL'den bağımsız). Portfolio ve Overview bunu kullanıyor.
+- **Manage Manual Position:** tarama bot işlemi sürerken (son 15 dk'da planned/submitted) bütün cüzdan için erteleniyordu. küçükadam sürekli kopyalandığı için kullanıcının açtığı pozisyonlar hiç alınmıyordu. Artık karar pozisyon bazında (`apps/manager/src/adopt.ts`):
+  - Kayıtta olmayan pozisyon iki taramada en az 2 dk arayla görülmeli (bizim açılışlarımızın satırı onaydan saniyeler sonra yazılır).
+  - Pozisyonu oluşturan işlem (hesabın en eski imzası) bizim `txs` imzalarımızdan biri olmamalı (yarıda kalan bot açılışı, kullanıcının pozisyonu sayılmaz).
+  - Tarama ~2 dakikada bir yapılıyor (eskiden 5).
+  - "Dışarıdan kapatıldı" kontrolü sadece o pozisyonun kendi işlemi sürerken ertelenir.
+  - SOL'ün X olduğu havuzda bulunan pozisyon için bir kez bildirim gider (henüz yönetilemiyor).
+- Mod/TP/SL: Settings → General → Manage Manual Position (varsayılan Staged Flip; ayar satırı yoksa da açık).

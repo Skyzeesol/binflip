@@ -35,18 +35,9 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
   const notifications = new Queue(QUEUES.NOTIFICATIONS, conn);
 
   async function tokenMap(mints: string[]): Promise<Map<string, TokenInfo>> {
-    const uniq = [...new Set(mints.filter(Boolean))];
-    const out = new Map<string, TokenInfo>();
-    await Promise.all(
-      uniq.map(async (m) => {
-        try {
-          out.set(m, await tokens.get(m));
-        } catch {
-          /* no token data: show the address */
-        }
-      }),
-    );
-    return out;
+    // One batched lookup (Jupiter, then DexScreener): hundreds of parallel
+    // single lookups got rate limited and the rows fell back to the address.
+    return tokens.getMany(mints);
   }
 
   const ledgerOf = rowLedger;
