@@ -266,7 +266,7 @@ export default function OverviewPage() {
           <Skeleton rows={2} />
         ) : leaders.length === 0 ? (
           <div className="empty">
-            Henüz kopyalanan cüzdan yok. <Link className="link" href="/smart-lp">Smart LP</Link>&apos;den başarılı cüzdanlar bulabilirsiniz.
+            Henüz kopyalanan cüzdan yok. <Link className="link" href="/copy">Copy LP</Link> sayfasından bir lider cüzdan ekleyebilirsiniz.
           </div>
         ) : (
           <div className="table-wrap">

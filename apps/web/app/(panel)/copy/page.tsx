@@ -95,10 +95,9 @@ function Wallets({ leaders, reload, onEdit }: { leaders: Leader[]; reload: () =>
           <h2>Copied Wallets</h2>
           <div className="muted">{active.length} aktif, {paused.length} duraklatılmış</div>
         </div>
-        <Link className="link-accent" href="/smart-lp">Smart LP'de yeni cüzdan bul →</Link>
       </div>
       {!leaders.length ? (
-        <div className="card empty">Henüz kopyalanan cüzdan yok. Sağ üstten bir lider cüzdan ekleyin ya da Smart LP'den seçin.</div>
+        <div className="card empty">Henüz kopyalanan cüzdan yok. Sağ üstten bir lider cüzdan ekleyin.</div>
       ) : (
         <div className="card table-wrap">
           <table className="cw-table table-cards">

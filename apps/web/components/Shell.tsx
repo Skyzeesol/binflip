@@ -16,20 +16,13 @@ const NAV: Array<{ group: string | null; items: NavItem[] }> = [
       { href: "/", label: "Overview", icon: "home", tab: "Home" },
       { href: "/portfolio", label: "Portfolio", icon: "wallet", tab: "Portfolio" },
       { href: "/copy", label: "Copy LP", icon: "copy", tab: "Copy" },
-    ],
-  },
-  {
-    group: "Market",
-    items: [
-      { href: "/discover", label: "Discover", icon: "compass", tab: "Discover" },
-      { href: "/pools", label: "Pools", icon: "pools" },
-      { href: "/smart-lp", label: "Smart LP", icon: "spark" },
+      { href: "/pools", label: "Pools", icon: "pools", tab: "Pools" },
     ],
   },
   { group: null, items: [{ href: "/settings", label: "Settings", icon: "gear" }] },
 ];
 const ALL = NAV.flatMap((g) => g.items);
-// Mobile bottom bar: the four daily pages + "More" (the rest).
+// Mobile bottom bar: the four daily pages + "More" (Settings, emergency stop).
 const TABS = ALL.filter((n) => n.tab);
 const MORE = ALL.filter((n) => !n.tab);
 
@@ -170,14 +163,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-type IconName = "home" | "wallet" | "copy" | "compass" | "pools" | "spark" | "gear" | "more";
+type IconName = "home" | "wallet" | "copy" | "pools" | "gear" | "more";
 const PATHS: Record<IconName, string> = {
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   wallet: "M3 7a2 2 0 0 1 2-2h13v4M3 7v11a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2zm13 7h.01",
   copy: "M9 9h10v10H9zM5 15V5h10",
-  compass: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm3.5-12.5-2 5-5 2 2-5z",
   pools: "M3 17c2 0 2-1.5 4.5-1.5S10 17 12 17s2-1.5 4.5-1.5S19 17 21 17M3 12c2 0 2-1.5 4.5-1.5S10 12 12 12s2-1.5 4.5-1.5S19 12 21 12M3 7c2 0 2-1.5 4.5-1.5S10 7 12 7s2-1.5 4.5-1.5S19 7 21 7",
-  spark: "M12 3v4m0 10v4M3 12h4m10 0h4M6.3 6.3l2.8 2.8m5.8 5.8 2.8 2.8m0-11.4-2.8 2.8m-5.8 5.8-2.8 2.8",
   gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14.5 3h-5l-.4 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2l.4 2.6h5l.4-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
 };
