@@ -115,12 +115,12 @@ const CARDS: CardDef[] = [
     group: "management",
     desc: "Aralık sabit kalır; fiyat belirli sayıda bin kayınca likidite yeni fiyatın etrafına %50 Spot + %50 Bid-Ask olarak yeniden dağıtılır (Precision Hybrid). Açıkken flip yapılmaz; ikisi aynı anda çalışmaz.",
     on: (v) => v.mode === "precision_hybrid",
-    toggle: (_v, on) => ({ mode: on ? "precision_hybrid" : "staged_flip" }),
+    toggle: (_v, on) => (on ? { mode: "precision_hybrid", reshapeBins: 34 } : { mode: "staged_flip" }),
     summary: (v) => (v.mode === "precision_hybrid" ? `${v.reshapeBins} bin` : ""),
     body: (v, set) => (
       <label className="field">
         İzin verilen bin kayması
-        <input type="number" min={1} max={51} value={v.reshapeBins} onChange={(e) => set({ reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} />
+        <input type="number" min={1} max={51} value={v.reshapeBins} onChange={(e) => set({ reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 34))) })} />
         <span className="hint">Fiyat son şekillendirmeden bu kadar bin kayınca yeniden dağıtılır (1–51).</span>
         <Rec hawk v="34 bin">HawkFi Precision Hybrid modelinin varsayılanı. Küçüğü fiyatı daha sıkı izler ama her şekillendirme bir işlem ücreti.</Rec>
       </label>
@@ -200,12 +200,12 @@ const CARDS: CardDef[] = [
     group: "exits",
     desc: "Pozisyonun kârı (claim edilen fee'ler dahil) bu yüzdeye ulaşınca pozisyon kapatılır ve token SOL'e çevrilir.",
     on: (v) => v.takeProfitPct !== null,
-    toggle: (_v, on) => ({ takeProfitPct: on ? 10 : null }),
+    toggle: (_v, on) => ({ takeProfitPct: on ? 7 : null }),
     summary: (v) => pct(v.takeProfitPct),
     body: (v, set) => (
       <label className="field">
         Kâr al (%)
-        <input type="number" min={0.1} step="0.5" value={v.takeProfitPct ?? 10} onChange={(e) => set({ takeProfitPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
+        <input type="number" min={0.1} step="0.5" value={v.takeProfitPct ?? 7} onChange={(e) => set({ takeProfitPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
         <Rec hawk v="%7">HawkFi Heart Attack modellerinin varsayılanı (TP:SOL %7) ve Take Profit sayfasındaki örnek.</Rec>
       </label>
     ),
@@ -216,13 +216,13 @@ const CARDS: CardDef[] = [
     group: "exits",
     desc: "Zarar bu yüzdeye inince pozisyon kapatılır. İstersen hemen satmak yerine dipten bir tepki beklenir (dipten tepki); kesin zarar durdur ise beklemeden kapatır.",
     on: (v) => v.stopLossPct !== null,
-    toggle: (_v, on) => ({ stopLossPct: on ? 10 : null, ...(on ? {} : { slBouncePct: null, hardStopPct: null }) }),
+    toggle: (_v, on) => ({ stopLossPct: on ? 20 : null, ...(on ? {} : { slBouncePct: null, hardStopPct: null }) }),
     summary: (v) => `${pct(v.stopLossPct)}${v.slBouncePct ? ` · tepki ${v.slBouncePct}` : ""}${v.hardStopPct ? ` · kesin %${v.hardStopPct}` : ""}`,
     body: (v, set) => (
       <>
         <label className="field">
           Zarar durdur (%)
-          <input type="number" min={0.1} step="0.5" value={v.stopLossPct ?? 10} onChange={(e) => set({ stopLossPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
+          <input type="number" min={0.1} step="0.5" value={v.stopLossPct ?? 20} onChange={(e) => set({ stopLossPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
           <Rec hawk v="%20">HawkFi Stop Loss sayfasındaki örnek ve Heart Attack varsayılanı (PnL −%20).</Rec>
         </label>
         <NumField label="Dipten tepki (puan)" value={v.slBouncePct} onChange={(x) => set({ slBouncePct: x })} hint="SL'de hemen satma; PnL dipten bu kadar puan toparlanınca kapat. Boş = kapalı." rec="3" recWhy="Dipte panik satışı yerine küçük bir tepkiyi bekler; büyük çöküşe karşı kesin zarar durdur var." />

@@ -415,15 +415,41 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
 
   app.get("/v1/prices/sol", async () => ({ usd: await solUsd() }));
 
+  /** Value (SOL) of every open DLMM position the wallet holds, unclaimed fees included, from Meteora's wallet data. */
+  async function chainOpenDlmm(wallet: string): Promise<number> {
+    const r = (await meteora.walletOpen(wallet)) as { total?: { balancesSol?: unknown; unclaimedFeesSol?: unknown }; pools?: Array<Record<string, unknown>> };
+    const pools = r.pools ?? [];
+    const value = r.total ? num(r.total.balancesSol) + num(r.total.unclaimedFeesSol) : pools.reduce((s, p) => s + num(p.balancesSol) + num(p.unclaimedFeesSol), 0);
+    // LP Agent counts the position accounts' rent (refunded on close) in the net worth; Meteora's balances don't.
+    const addrs = pools.flatMap((p) => (Array.isArray(p.listPositions) ? (p.listPositions as string[]) : []));
+    let rent = 0;
+    for (let i = 0; i < addrs.length; i += 100) {
+      const res = await rpc<{ value: Array<{ lamports: number } | null> }>("getMultipleAccounts", [addrs.slice(i, i + 100), { encoding: "base64", dataSlice: { offset: 0, length: 0 }, commitment: "confirmed" }]).catch(() => null);
+      rent += (res?.value ?? []).reduce((s, a) => s + (a?.lamports ?? 0), 0) / 1e9;
+    }
+    return value + rent;
+  }
+
   // Last complete total per user, shown (with its time) when the wallet can't be read.
   const lastGood = new Map<string, { netWorth: number; at: string }>();
   app.get("/v1/account", async (req) => {
     const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, req.userId!));
     const open = await db.select().from(schema.positions).where(and(eq(schema.positions.userId, req.userId!), inArray(schema.positions.state, ["OPENING", "ACTIVE", "FLIPPING", "CLOSING", "HOLDING"])));
-    const positions = open.map((p) => ({ value: n(p.currentValueSol), dryRun: p.dryRun }));
+    let positions = open.map((p) => ({ value: n(p.currentValueSol), dryRun: p.dryRun }));
+    // Open DLMM positions are valued from the chain (Meteora's wallet portfolio, the source LP Agent uses), so
+    // positions the bot has no row for yet (opened by hand, not adopted yet) and stale rows don't skew the total.
+    // DAMM V2 and dry-run rows still come from our records. If Meteora can't be read, our records are used.
+    let positionsSource: "chain" | "records" = "records";
+    if (w) {
+      const chain = await chainOpenDlmm(w.publicKey).catch(() => null);
+      if (chain !== null) {
+        positions = [...open.filter((p) => p.dryRun || p.protocol !== "dlmm").map((p) => ({ value: n(p.currentValueSol), dryRun: p.dryRun })), { value: chain, dryRun: false }];
+        positionsSource = "chain";
+      }
+    }
     const usd = await solUsd();
     const { positionsValue, dryRunValue } = accountTotals({ sol: null, tokensValue: 0, positions });
-    const base = { wallet: w?.publicKey ?? null, mainWallet: config.SWEEP_TO_ADDRESS ?? null, solUsd: usd, positionsValue, dryRunValue, mode: config.mode };
+    const base = { wallet: w?.publicKey ?? null, mainWallet: config.SWEEP_TO_ADDRESS ?? null, solUsd: usd, positionsValue, positionsSource, dryRunValue, mode: config.mode };
     if (!w) return { ...base, sol: null, tokens: [], tokensValue: 0, netWorth: null, complete: false, error: "Bot cüzdanı yok" };
     try {
       const bal = await rpc<{ value: number }>("getBalance", [w.publicKey, { commitment: "confirmed" }]);

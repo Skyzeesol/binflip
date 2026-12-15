@@ -50,6 +50,10 @@ interface ArProgress {
   newPosition?: string;
   from?: number;
   to?: number;
+  /** SOL (lamports) that came out of the old position with the close: bins + claimed SOL fees. */
+  solOut?: string;
+  /** Raw token that came out (bins + token fees). */
+  tokenOut?: string;
 }
 
 /**
@@ -246,7 +250,7 @@ export function startManagement(p: {
     //    the CURRENT price, same SOL (up) or token (down), no swap. Each stage is saved before the next one. ──
     if (j.kind === "rebalance") {
       if (!d || d.do !== "rebalance") return { skipped: "stale" };
-      return autoRebalance(pos, t, arProgress, d, state.bins.reduce((sum, b) => sum + b.y, 0), label);
+      return autoRebalance(pos, t, arProgress, d, state.bins.reduce((sum, b) => sum + b.y, 0), label, Number(feeY));
     }
 
     // ── flip: remove the token bins, then add exactly what came out above the price (see flipSteps.ts) ──
@@ -334,6 +338,7 @@ export function startManagement(p: {
     d: { direction: "up" | "down"; from: number; to: number; shape: "spot" | "curve" | "bid_ask" } | null,
     heldY: number,
     label: string,
+    feeYOut = 0,
   ) {
     const save = (v: Partial<typeof schema.txs.$inferInsert>) => db.update(schema.txs).set(v).where(eq(schema.txs.id, t.id));
     const info = await builder.poolInfo(pos.pool);
@@ -370,6 +375,8 @@ export function startManagement(p: {
       await saveAr();
       await sendSteps(await builder.remove({ pool: pos.pool, position: pos.ourPosition!, bps: 10_000, close: true }));
       const tokenIn = (await builder.tokenBalance(tokenMint)) - before;
+      ar.solOut = String(Math.max(0, Math.floor(heldY + feeYOut)));
+      ar.tokenOut = String(tokenIn > 0n ? tokenIn : 0n);
       if (d.direction === "up") {
         // SOL back in = what the bins held, minus a hair (never more than came out). Token fees claimed with the
         // close are sold like any leftover.
@@ -406,6 +413,13 @@ export function startManagement(p: {
     }
     // stage "opened": deposit (skipped if the new position already holds liquidity, i.e. it landed before a restart).
     const newPos = ar.newPosition!;
+    if (pos.ourPosition !== newPos) {
+      // Stopped between saving "opened" and moving the row: move it now (range from the plan).
+      await db
+        .update(schema.positions)
+        .set({ ourPosition: newPos, lowerBinId: ar.from!, upperBinId: ar.to!, entryActiveBinId: px, lastFlipBinId: null, exitState: null })
+        .where(eq(schema.positions.id, pos.id));
+    }
     const chainNow = await builder.positionBins(pos.pool, newPos).catch(() => null);
     const funded = !!chainNow?.bins.some((b) => b.x > 0 || b.y > 0);
     const amount = BigInt(ar.amount ?? "0");
@@ -425,6 +439,18 @@ export function startManagement(p: {
     await saveAr("confirmed");
     const chain = await builder.positionBins(pos.pool, newPos).catch(() => null);
     if (chain) await db.update(schema.positions).set({ lowerBinId: chain.lower, upperBinId: chain.upper }).where(eq(schema.positions.id, pos.id));
+    // What came out and did not go back in (the 0.5% SOL margin, claimed fees, sold token) left the position:
+    // count it as taken out, or the PnL (and TP/SL) would see it as a loss. Unknown (old plan) → PnL unknown.
+    const pxNow = Math.pow(1 + (await builder.poolInfo(pos.pool)).binStep / 10_000, px);
+    const outLamports =
+      ar.solOut === undefined || ar.tokenOut === undefined
+        ? null
+        : Math.max(0, Number(ar.solOut) - (ar.direction === "up" ? Number(amount) : 0)) +
+          Math.max(0, Number(ar.tokenOut) - (ar.direction === "down" && leftover === 0n ? Number(amount) : 0)) * pxNow;
+    await db
+      .update(schema.positions)
+      .set({ withdrawnSol: outLamports === null ? null : sql`${schema.positions.withdrawnSol} + ${String(outLamports / 1e9)}::numeric` })
+      .where(eq(schema.positions.id, pos.id));
     const what = ar.direction === "up" ? `${(Number(amount) / 1e9).toFixed(4)} SOL fiyatın altına` : "token fiyatın üstüne";
     await notify(pos.userId, `[CANLI] ${label}: Auto-rebalance ${ar.direction === "up" ? "yukarı" : "aşağı"} yapıldı (${ar.signatures.length} işlem); aralık ${ar.from}..${ar.to} bin'lerine taşındı, ${what} kondu (${ar.shape}, swap yok).${leftover > 0n ? " Fiyat yeni aralığı da geçtiği için token SOL'e çevrilmek üzere kuyrukta." : ""}`);
     return { rebalanced: true };

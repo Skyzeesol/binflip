@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decide } from "./manage.js";
-import { feesTakenOutLamports, pnlBasis } from "./live.js";
+import { closedPnlLamports, feesTakenOutLamports, pnlBasis } from "./live.js";
 import { distribute } from "./bins.js";
 
 describe("live PnL counts fees taken out of the position", () => {
@@ -32,5 +32,21 @@ describe("PnL basis for TP/SL", () => {
     const ledger = { in: 1.2e9, out: 0.6e9, fee: 0.02e9, at: 2_000 };
     expect(pnlBasis({ ...row, withdrawnSol: null, ledger }, new Date(1_000))).toEqual({ deposited: 1.2e9, takenOut: 0.62e9 });
     expect(pnlBasis({ ...row, withdrawnSol: null, ledger }, new Date(3_000))).toBeNull();
+  });
+});
+
+describe("closedPnlLamports (fund protection)", () => {
+  const closedAt = new Date("2026-12-15T00:00:00Z");
+  const base = { closedAt, depositedSol: 1_000_000_000n, currentValueSol: "0.5", withdrawnSol: "0.5", claimedFeeSol: "0.03", compoundedFeeSol: "0.01", ledger: null };
+  it("counts what partial removes and claimed fees took out (a 50% leader remove is not a 50% loss)", () => {
+    expect(closedPnlLamports(base)).toBe(20_000_000n);
+  });
+  it("unknown withdrawn → unknown, never a loss", () => {
+    expect(closedPnlLamports({ ...base, withdrawnSol: null })).toBeNull();
+  });
+  it("uses the chain ledger once it is synced after the close", () => {
+    const ledger = { in: 1e9, out: 1.1e9, fee: 0.02e9, at: closedAt.getTime() + 60_000 };
+    expect(closedPnlLamports({ ...base, ledger })).toBe(120_000_000n);
+    expect(closedPnlLamports({ ...base, ledger: { ...ledger, at: closedAt.getTime() - 1 } })).toBe(20_000_000n);
   });
 });

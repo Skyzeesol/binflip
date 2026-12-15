@@ -27,6 +27,7 @@ import {
   type FlipParams,
   type ManagementMode,
   readLivePosition,
+  closedPnlLamports,
   NO_EXITS,
   REOPEN_DELAY_MS,
   reopenJob,
@@ -595,9 +596,11 @@ async function fundProtectionTick(
     const since = r.fundProtectionSince ?? new Date();
     if (!r.fundProtectionSince) await db.update(schema.userRiskSettings).set({ fundProtectionSince: since }).where(eq(schema.userRiskSettings.userId, r.userId));
     const mine = await db.select().from(schema.positions).where(and(eq(schema.positions.userId, r.userId), eq(schema.positions.dryRun, dryRun)));
+    // Same PnL as the panel: chain ledger once synced after the close, else value + taken out − deposited.
+    // A copy whose PnL is unknown (partial remove never measured) is left out, never counted as a loss.
     const realized = mine
-      .filter((p) => p.state === "CLOSED" && p.leaderId && p.closedAt && p.closedAt >= since && p.currentValueSol !== null)
-      .reduce((s, p) => s + BigInt(Math.round(Number(p.currentValueSol) * 1e9)) - p.depositedSol, 0n);
+      .filter((p) => p.state === "CLOSED" && p.leaderId && p.closedAt && p.closedAt >= since)
+      .reduce((s, p) => s + (closedPnlLamports(p) ?? 0n), 0n);
     let netWorth = mine.filter((p) => p.state === "ACTIVE" && p.currentValueSol !== null).reduce((s, p) => s + BigInt(Math.round(Number(p.currentValueSol) * 1e9)), 0n);
     if (!dryRun) {
       const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, r.userId));
@@ -675,3 +678,4 @@ async function manageDammLive(db: Db, management: Queue<ManagementJob>, log: Log
     }
   }
 }
+

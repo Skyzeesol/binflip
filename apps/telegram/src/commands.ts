@@ -2,7 +2,7 @@ import { and, eq, gte, sql } from "drizzle-orm";
 import type { Logger } from "@binflip/core";
 import { schema, type DbHandle } from "@binflip/db";
 import type { OpenWizard, Keyboard } from "./wizard.js";
-import type { PositionsRemote } from "./positions.js";
+import { positionView, type PositionsRemote } from "./positions.js";
 
 type Db = DbHandle["db"];
 
@@ -152,12 +152,8 @@ export class CommandPoller {
       .from(schema.leaders)
       .where(eq(schema.leaders.userId, u.id))
       .groupBy(schema.leaders.status);
-    const [pos] = await this.db
-      .select({
-        n: sql<number>`count(*)::int`,
-        deposited: sql<string>`coalesce(sum(${schema.positions.depositedSol}), 0)::text`,
-        value: sql<string>`coalesce(sum(${schema.positions.currentValueSol}), 0)::text`,
-      })
+    const openRows = await this.db
+      .select()
       .from(schema.positions)
       .where(and(eq(schema.positions.userId, u.id), sql`${schema.positions.state} not in ('CLOSED')`));
     const since = new Date(Date.now() - 24 * 3600_000);
@@ -174,16 +170,21 @@ export class CommandPoller {
       .limit(1);
 
     const count = (rows: { status: string; n: number }[], s: string) => rows.find((r) => r.status === s)?.n ?? 0;
-    const deposited = Number(pos?.deposited ?? 0) / 1e9;
-    const value = Number(pos?.value ?? 0);
-    const pnl = value - deposited;
+    // Only the mode the bot runs in (dry-run mirrors are not money), PnL as in the panel (withdrawn + fees count).
+    const mode = last?.dryRun ?? true;
+    const views = openRows.filter((p) => p.dryRun === mode).map((p) => positionView(p));
+    const deposited = views.reduce((a, v) => a + v.invested, 0);
+    const value = views.reduce((a, v) => a + v.value, 0);
+    const known = views.filter((v) => v.pnl !== null);
+    const pnl = known.reduce((a, v) => a + v.pnl!, 0);
+    const unknownNote = known.length < views.length ? ` (${views.length - known.length} pozisyonun PnL'i bilinmiyor)` : "";
     const lines = [
       `📊 Binflip durumu`,
       `Mod: ${last ? (last.dryRun ? "DENEME" : "CANLI") : "henüz işlem yok"}`,
       `Acil durdurma: ${risk?.killSwitch ? `AÇIK (${risk.killSwitchReason ?? "-"})` : "kapalı"}`,
       `Fon koruması: ${risk?.fundProtectionTrippedAt ? "TETİKLENDİ" : "normal"}`,
       `Liderler: ${count(leaders, "active")} aktif, ${count(leaders, "paused")} duraklatılmış`,
-      `Açık pozisyon: ${pos?.n ?? 0} · yatırılan ${deposited.toFixed(3)} SOL · güncel ${value.toFixed(3)} SOL · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} SOL (tahmini)`,
+      `Açık pozisyon: ${views.length} · yatırılan ${deposited.toFixed(3)} SOL · güncel ${value.toFixed(3)} SOL · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} SOL (tahmini)${unknownNote}`,
       `Son 24 saat: ${day.reduce((a, r) => a + r.n, 0)} kayıt (onaylanan ${count(day, "confirmed")}, planlanan ${count(day, "planned")}, atlanan ${count(day, "skipped")}, başarısız ${count(day, "failed")})`,
     ];
     return lines.join("\n");

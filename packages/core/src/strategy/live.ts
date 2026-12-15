@@ -89,3 +89,20 @@ export async function readLivePosition(
     },
   };
 }
+
+/** Realized PnL of a closed position in lamports (same as the panel's portfolioMath.positionMetrics); used by fund protection; null = unknown. */
+export function closedPnlLamports(p: {
+  closedAt: Date | null;
+  depositedSol: bigint;
+  currentValueSol: string | null;
+  withdrawnSol: string | null;
+  claimedFeeSol: string | null;
+  compoundedFeeSol: string | null;
+  ledger: unknown;
+}): bigint | null {
+  const L = p.ledger as { in: number; out: number; fee: number; at: number } | null;
+  if (L && L.in > 0 && p.closedAt && L.at >= p.closedAt.getTime()) return BigInt(Math.round(L.out + L.fee - L.in));
+  if (p.currentValueSol === null || p.withdrawnSol === null || p.depositedSol <= 0n) return null;
+  const sol = Number(p.currentValueSol) + Number(p.withdrawnSol) + Number(p.claimedFeeSol ?? 0) - Number(p.compoundedFeeSol ?? 0);
+  return BigInt(Math.round(sol * 1e9)) - p.depositedSol;
+}
