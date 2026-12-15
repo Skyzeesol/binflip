@@ -1,4 +1,5 @@
 import { Worker, type Queue } from "bullmq";
+import { DEPOSIT_SLIPPAGE_PCT, StepError, sendRebuilding } from "./deposit.js";
 import type { Redis } from "ioredis";
 import { PublicKey } from "@solana/web3.js";
 import { and, eq } from "drizzle-orm";
@@ -187,12 +188,18 @@ export function startManualOpen(p: {
     const progress: Progress = { position: null };
     const sendAll = async (built: BuiltTxs) => {
       for (const [i, tx] of built.txs.entries()) {
-        await l.sender.send(tx, built.extraSigners.get(i) ?? [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
+        try {
+          await l.sender.send(tx, built.extraSigners.get(i) ?? [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
+        } catch (err) {
+          throw new StepError(i, err);
+        }
         if (i === 0 && built.position) progress.position ??= built.position;
       }
       return built.position ?? null;
     };
 
+    const retryLog = (attempt: number, err: unknown) => log.warn({ attempt, err: (err as Error).message.slice(0, 200) }, "deposit hit price slippage, rebuilding");
+    const slippagePct = DEPOSIT_SLIPPAGE_PCT;
     let position: string | null;
     try {
       if (j.protocol === "damm_v2") {
@@ -206,14 +213,16 @@ export function startManualOpen(p: {
         // Zap In: buy the token share of the range, then add both sides.
         const swap = BigInt(Math.floor(Number(lamports) * tokenShare));
         const tokens = swap > 0n ? await p.zapBuyMint(mintX!, swap, onSignature, progress) : 0n;
-        const created = await l.builder.open({ pool: j.pool, lowerBinId: lower!, upperBinId: upper!, amountSol: 0n, strategy: j.strategy, slippagePct: 1 });
+        const created = await l.builder.open({ pool: j.pool, lowerBinId: lower!, upperBinId: upper!, amountSol: 0n, strategy: j.strategy, slippagePct });
         position = await sendAll(created);
-        await sendAll(await l.builder.addTwoSided({ pool: j.pool, position: position!, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports - swap, amountToken: tokens, strategy: j.strategy, slippagePct: 1 }));
+        const at = position!;
+        await sendRebuilding(() => l.builder.addTwoSided({ pool: j.pool, position: at, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports - swap, amountToken: tokens, strategy: j.strategy, slippagePct }), sendAll, retryLog);
       } else {
-        const built = await l.builder.open({ pool: j.pool, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports, strategy: j.strategy, slippagePct: 1 });
-        position = await sendAll(built);
-        if (built.txs.length === 1 && upper! - lower! + 1 > 70) {
-          await sendAll(await l.builder.add({ pool: j.pool, position: position!, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports, strategy: j.strategy, slippagePct: 1 }));
+        let built: BuiltTxs | null = null;
+        position = await sendRebuilding(async () => (built = await l.builder.open({ pool: j.pool, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports, strategy: j.strategy, slippagePct })), sendAll, retryLog);
+        if ((built as BuiltTxs | null)?.txs.length === 1 && upper! - lower! + 1 > 70) {
+          const at = position!;
+          await sendRebuilding(() => l.builder.add({ pool: j.pool, position: at, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports, strategy: j.strategy, slippagePct }), sendAll, retryLog);
         }
       }
     } catch (err) {

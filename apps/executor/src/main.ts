@@ -44,6 +44,7 @@ import { startAccount } from "./account.js";
 import { startManualOpen } from "./manualOpen.js";
 import { startManagement } from "./management.js";
 import { type Progress, zapLeftover } from "./zap.js";
+import { DEPOSIT_SLIPPAGE_PCT, StepError, sendRebuilding } from "./deposit.js";
 
 type PositionRow = typeof schema.positions.$inferSelect;
 type EventRow = typeof schema.leaderEvents.$inferSelect;
@@ -500,7 +501,12 @@ async function executeLiveInner(
   const opts = { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature };
   const sendAll = async (built: BuiltTxs) => {
     for (const [i, tx] of built.txs.entries()) {
-      const r = await l.sender.send(tx, built.extraSigners.get(i) ?? [], opts);
+      let r;
+      try {
+        r = await l.sender.send(tx, built.extraSigners.get(i) ?? [], opts);
+      } catch (err) {
+        throw new StepError(i, err);
+      }
       log.info({ sig: r.signature, step: `${i + 1}/${built.txs.length}`, fee: r.feeLamports }, "confirmed");
       // The first confirmed tx of an open creates the position account: remember it (see the catch above).
       if (i === 0 && built.position) progress.position ??= built.position;
@@ -509,7 +515,9 @@ async function executeLiveInner(
   };
   const pool = a.pool!;
   if (a.protocol === "damm_v2") return executeDamm(l, plan, a, ours, onSignature, config, sendAll, progress);
-  const slippagePct = 1;
+  const slippagePct = DEPOSIT_SLIPPAGE_PCT;
+  // Price moved before a deposit landed (nothing of it went in): rebuild at the new price and resend.
+  const retryLog = (attempt: number, err: unknown) => log.warn({ attempt, err: (err as Error).message.slice(0, 200) }, "deposit hit price slippage, rebuilding");
 
   switch (plan.do) {
     case "open": {
@@ -519,24 +527,19 @@ async function executeLiveInner(
         const created = await l.builder.open({ pool, lowerBinId: a.lowerBinId, upperBinId: a.upperBinId, amountSol: 0n, strategy: a.strategy, slippagePct });
         const position = (await sendAll(created))!;
         const tokens = await zapBuy(l, pool, plan.swapSol, config, onSignature, progress);
-        await sendAll(await l.builder.addTwoSided({ pool, position, lowerBinId: a.lowerBinId, upperBinId: a.upperBinId, amountSol: plan.amountSol - plan.swapSol, amountToken: tokens, strategy: a.strategy, slippagePct }));
+        await sendRebuilding(() => l.builder.addTwoSided({ pool, position, lowerBinId: a.lowerBinId!, upperBinId: a.upperBinId!, amountSol: plan.amountSol - plan.swapSol!, amountToken: tokens, strategy: a.strategy, slippagePct }), sendAll, retryLog);
         return position;
       }
-      const built = await l.builder.open({
-        pool,
-        lowerBinId: a.lowerBinId,
-        upperBinId: a.upperBinId,
-        amountSol: plan.amountSol,
-        strategy: a.strategy,
-        slippagePct,
-      });
-      const position = await sendAll(built);
+      let built: BuiltTxs | null = null;
+      const position = await sendRebuilding(
+        async () => (built = await l.builder.open({ pool, lowerBinId: a.lowerBinId!, upperBinId: a.upperBinId!, amountSol: plan.amountSol, strategy: a.strategy, slippagePct })),
+        sendAll,
+        retryLog,
+      );
       // Wide or empty opens create the position first; fund it now if needed.
       const width = a.upperBinId - a.lowerBinId + 1;
-      if (plan.amountSol > 0n && (width > 70 || built.txs.length === 1) && !(await hasLiquidity(l, pool, position!))) {
-        await sendAll(
-          await l.builder.add({ pool, position: position!, lowerBinId: a.lowerBinId, upperBinId: a.upperBinId, amountSol: plan.amountSol, strategy: a.strategy, slippagePct }),
-        );
+      if (plan.amountSol > 0n && (width > 70 || (built as BuiltTxs | null)?.txs.length === 1) && !(await hasLiquidity(l, pool, position!))) {
+        await sendRebuilding(() => l.builder.add({ pool, position: position!, lowerBinId: a.lowerBinId!, upperBinId: a.upperBinId!, amountSol: plan.amountSol, strategy: a.strategy, slippagePct }), sendAll, retryLog);
       }
       return position;
     }
@@ -547,17 +550,20 @@ async function executeLiveInner(
         const kept = plan.tokenFromHold ? await l.swapback!.takeHeld(userId, info.solIsY ? info.mintX : info.mintY, plan.tokenFromHold) : 0n;
         const bought = plan.swapSol && plan.swapSol > 0n ? await zapBuy(l, pool, plan.swapSol, config, onSignature, progress) : 0n;
         const tokens = kept + bought;
-        return sendAll(
-          await l.builder.addTwoSided({
-            pool,
-            position: ours!.ourPosition!,
-            lowerBinId: a.lowerBinId ?? ours!.lowerBinId!,
-            upperBinId: a.upperBinId ?? ours!.upperBinId!,
-            amountSol: plan.amountSol - (plan.swapSol ?? 0n),
-            amountToken: tokens,
-            strategy: a.strategy ?? ours!.strategy,
-            slippagePct,
-          }),
+        return sendRebuilding(
+          () =>
+            l.builder.addTwoSided({
+              pool,
+              position: ours!.ourPosition!,
+              lowerBinId: a.lowerBinId ?? ours!.lowerBinId!,
+              upperBinId: a.upperBinId ?? ours!.upperBinId!,
+              amountSol: plan.amountSol - (plan.swapSol ?? 0n),
+              amountToken: tokens,
+              strategy: a.strategy ?? ours!.strategy,
+              slippagePct,
+            }),
+          sendAll,
+          retryLog,
         );
       }
       if (a.rebalance?.adds.length && a.removeRanges.length === 0 && a.added.x === 0n && a.added.y > 0n && plan.amountSol > 0n) {
@@ -575,16 +581,19 @@ async function executeLiveInner(
           log.warn({ err: (err as Error).message.slice(0, 300) }, "leader-shaped add unavailable, using the strategy add");
         }
       }
-      return sendAll(
-        await l.builder.add({
-          pool,
-          position: ours!.ourPosition!,
-          lowerBinId: ours!.lowerBinId ?? a.lowerBinId!,
-          upperBinId: ours!.upperBinId ?? a.upperBinId!,
-          amountSol: plan.amountSol,
-          strategy: a.strategy ?? ours!.strategy,
-          slippagePct,
-        }),
+      return sendRebuilding(
+        () =>
+          l.builder.add({
+            pool,
+            position: ours!.ourPosition!,
+            lowerBinId: ours!.lowerBinId ?? a.lowerBinId!,
+            upperBinId: ours!.upperBinId ?? a.upperBinId!,
+            amountSol: plan.amountSol,
+            strategy: a.strategy ?? ours!.strategy,
+            slippagePct,
+          }),
+        sendAll,
+        retryLog,
       );
     case "remove": {
       if (!plan.ranges) return sendAll(await l.builder.remove({ pool, position: ours!.ourPosition!, bps: plan.bps, close: false }));
@@ -634,15 +643,14 @@ async function executeLiveInner(
       const ourY = BigInt(Math.floor(before.bins.reduce((s, b) => s + b.y, 0)));
       const ourX = BigInt(Math.floor(before.bins.reduce((s, b) => s + b.x, 0)));
       await sendAll(await l.builder.remove({ pool, position, bps: 10_000, close: true }));
-      const opened = await l.builder.open({ pool, lowerBinId: r.newMin, upperBinId: r.newMax, amountSol: ourY, strategy: a.strategy, slippagePct });
-      const reopened = (await sendAll(opened))!;
+      const reopened = (await sendRebuilding(() => l.builder.open({ pool, lowerBinId: r.newMin, upperBinId: r.newMax, amountSol: ourY, strategy: a.strategy, slippagePct }), sendAll, retryLog))!;
       if (ourY > 0n && !(await hasLiquidity(l, pool, reopened))) {
-        await sendAll(await l.builder.add({ pool, position: reopened, lowerBinId: r.newMin, upperBinId: r.newMax, amountSol: ourY, strategy: a.strategy, slippagePct }));
+        await sendRebuilding(() => l.builder.add({ pool, position: reopened, lowerBinId: r.newMin, upperBinId: r.newMax, amountSol: ourY, strategy: a.strategy, slippagePct }), sendAll, retryLog);
       }
       const now = await l.builder.poolInfo(pool);
       const above = compoundRanges(r.newMin, r.newMax, now.activeBinId).token;
       if (ourX > 0n && above) {
-        await sendAll(await l.builder.addToken({ pool, position: reopened, fromBinId: above.from, toBinId: above.to, amount: ourX, strategy: a.strategy, slippagePct }));
+        await sendRebuilding(() => l.builder.addToken({ pool, position: reopened, fromBinId: above.from, toBinId: above.to, amount: ourX, strategy: a.strategy, slippagePct }), sendAll, retryLog);
         return { position: reopened };
       }
       return { position: reopened, leftoverToken: ourX };
