@@ -122,7 +122,7 @@ const CARDS: CardDef[] = [
         İzin verilen bin kayması
         <input type="number" min={1} max={51} value={v.reshapeBins} onChange={(e) => set({ reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} />
         <span className="hint">Fiyat son şekillendirmeden bu kadar bin kayınca yeniden dağıtılır (1–51).</span>
-        <Rec v="12 bin">HawkFi Precision Hybrid varsayılanı. Küçüğü fiyatı sıkı izler ama her şekillendirme bir işlem ücreti.</Rec>
+        <Rec hawk v="34 bin">HawkFi Precision Hybrid modelinin varsayılanı. Küçüğü fiyatı daha sıkı izler ama her şekillendirme bir işlem ücreti.</Rec>
       </label>
     ),
   },
@@ -139,25 +139,25 @@ const CARDS: CardDef[] = [
         <label className="field">
           Yön
           <select value={v.arMode === "off" ? "up" : v.arMode} onChange={(e) => set({ arMode: e.target.value as ArMode })}>{AR_MODES.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
-          <Rec v="Sadece yukarı">Fiyat üstten çıkınca pozisyon tamamen SOL olur ve fee kazanmaz. Aşağı yönü kademeli/dipte flip zaten yönetiyor.</Rec>
+          <Rec hawk v="Sadece aşağı">HawkFi'nin bid-ask flip modeli (Heart Attack Ping Pong) böyle. Hassas hibrit modelinde (Precision Hybrid + Rebalance) Yukarı ya da aşağı.</Rec>
         </label>
         <label className="field">
           Tampon (bin)
           <input type="number" min={0} max={100} value={v.arBufferBins} onChange={(e) => set({ arBufferBins: Math.min(100, Math.max(0, Math.round(Number(e.target.value) || 0))) })} />
           <span className="hint">Fiyat aralığın bu kadar bin dışına çıkmadan taşınmaz. 0 = aralıktan 1 bin çıkınca taşır.</span>
-          <Rec v="2 bin">Tek bin'lik ani iğnede taşıma yapmaz, gerçek hareketi bekler.</Rec>
+          <Rec hawk v="0 bin">HawkFi'de yukarı/aşağı taşımada tampon yok; fiyat aralıktan çıkınca taşır. Ani iğnede taşımasın istersen 1–2 bin ver.</Rec>
         </label>
         <label className="field">
           Bekleme süresi (dk)
           <input type="number" min={0} max={1440} value={v.arCooldownMinutes} onChange={(e) => set({ arCooldownMinutes: Math.min(1440, Math.max(0, Number(e.target.value) || 0)) })} />
           <span className="hint">Pozisyondaki son işlemden sonra bu kadar beklenir. Her taşıma birkaç işlem ücreti ve rent demektir.</span>
-          <Rec v="10 dk">HawkFi'nin örnek ayarı. Fiyat aralık sınırında gidip gelirken masrafı sınırlar.</Rec>
+          <Rec hawk v="0 dk">HawkFi modellerinin hepsinde (Heart Attack Ping Pong, Precision Hybrid + Rebalance, HFL) 0 dk. Genel AR sayfasındaki örnek 10 dk; fiyat sınırda gidip geliyorsa masrafı sınırlar.</Rec>
         </label>
         <label className="field">
           Şekil
           <select value={v.arShape} onChange={(e) => set({ arShape: e.target.value as Shape })}>{SHAPES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
           <span className="hint">Taşındıktan sonraki likidite şekli.</span>
-          <Rec v="Bid-Ask">Flip stratejisiyle aynı şekil: fiyattan uzaklaştıkça daha çok likidite.</Rec>
+          <Rec hawk v="Bid-Ask">HawkFi'nin bid-ask flip modelinde (Heart Attack Ping Pong) taşıma sonrası şekil.</Rec>
         </label>
       </>
     ),
@@ -174,7 +174,7 @@ const CARDS: CardDef[] = [
       <label className="field">
         Aralık (dk)
         <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
-        <Rec v="60 dk">Fee'ler en az 0,02 SOL olmadan zaten claim edilmez; daha sık kontrol fayda sağlamaz.</Rec>
+        <Rec v="60 dk">HawkFi'de aralık ayarı yok (koşul sağlanınca yapıyor). Fee'ler en az 0,02 SOL olmadan zaten claim edilmez.</Rec>
       </label>
     ),
   },
@@ -190,7 +190,7 @@ const CARDS: CardDef[] = [
       <label className="field">
         Aralık (dk)
         <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
-        <Rec v="60 dk">Fee'ler en az 0,02 SOL olmadan zaten claim edilmez; daha sık kontrol fayda sağlamaz.</Rec>
+        <Rec v="60 dk">HawkFi'de aralık ayarı yok (koşul sağlanınca yapıyor). Fee'ler en az 0,02 SOL olmadan zaten claim edilmez.</Rec>
       </label>
     ),
   },
@@ -206,7 +206,7 @@ const CARDS: CardDef[] = [
       <label className="field">
         Kâr al (%)
         <input type="number" min={0.1} step="0.5" value={v.takeProfitPct ?? 10} onChange={(e) => set({ takeProfitPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
-        <Rec v="%10">LP Agent ve yunus'un varsayılanı. Fee'ler dahil kâr bu seviyede kilitlenir.</Rec>
+        <Rec hawk v="%7">HawkFi Heart Attack modellerinin varsayılanı (TP:SOL %7) ve Take Profit sayfasındaki örnek.</Rec>
       </label>
     ),
   },
@@ -223,7 +223,7 @@ const CARDS: CardDef[] = [
         <label className="field">
           Zarar durdur (%)
           <input type="number" min={0.1} step="0.5" value={v.stopLossPct ?? 10} onChange={(e) => set({ stopLossPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
-          <Rec v="%10–15">Çok sıkı SL her dalgalanmada çıkış ve swap ücreti ödetir.</Rec>
+          <Rec hawk v="%20">HawkFi Stop Loss sayfasındaki örnek ve Heart Attack varsayılanı (PnL −%20).</Rec>
         </label>
         <NumField label="Dipten tepki (puan)" value={v.slBouncePct} onChange={(x) => set({ slBouncePct: x })} hint="SL'de hemen satma; PnL dipten bu kadar puan toparlanınca kapat. Boş = kapalı." rec="3" recWhy="Dipte panik satışı yerine küçük bir tepkiyi bekler; büyük çöküşe karşı kesin zarar durdur var." />
         <NumField label="Kesin zarar durdur (%)" value={v.hardStopPct} onChange={(x) => set({ hardStopPct: x })} hint="Bu zararda beklemeden kapatır; SL'den derin olmalı. Boş = kapalı." rec="30" recWhy="SL'nin yaklaşık 2–3 katı: tepki beklerken zararın sınırsız büyümesini önler." />
@@ -265,10 +265,11 @@ const CARDS: CardDef[] = [
 ];
 
 /** "Önerilen: X" line under a field: the suggested starting value and, briefly, why. Does not change the saved value. */
-export function Rec({ v, children }: { v: string; children?: ReactNode }) {
+export function Rec({ v, hawk, children }: { v: string; hawk?: boolean; children?: ReactNode }) {
   return (
     <span className="hint rec">
-      Önerilen: <b>{v}</b>
+      {hawk ? "Önerilen (HawkFi)" : "Önerilen"}: <b>{v}</b>
+      {hawk ? null : <> · <i>HawkFi'de karşılığı yok</i></>}
       {children ? <> · {children}</> : null}
     </span>
   );
