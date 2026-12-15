@@ -2,21 +2,21 @@
 
 import { useState, type ReactNode } from "react";
 import { SELL_STYLES, type SellStyle } from "@/lib/format";
+import type { ManagementMode } from "@/lib/types";
 
-/** Management mode card in Turkish (user request); the rest of the site keeps the English terms. */
-const MODE_TR_TR: Record<ManagementMode, string> = {
+/** Automation cards are in Turkish (user request); the rest of the site keeps the English terms. */
+export const MODE_TR_TR: Record<ManagementMode, string> = {
   staged_flip: "Kademeli flip",
   bottom_flip: "Dipte flip",
   precision_hybrid: "Hassas hibrit (yeniden şekillendirme)",
   mirror: "Sadece izle",
 };
-const SELL_STYLE_TR: Record<SellStyle, string> = {
+export const SELL_STYLE_TR: Record<SellStyle, string> = {
   above_price: "Fiyatın hemen üstü",
   ladder: "Merdiven",
   stack_to_entry: "Girişe kadar yay",
   stretch_past_entry: "Girişin ötesine uzat",
 };
-import type { ManagementMode } from "@/lib/types";
 
 /**
  * One look for every automation setting (HawkFi "Configure" style): a card per rule with an on/off mark,
@@ -47,9 +47,9 @@ export interface AutoConfig {
 }
 
 export const AR_MODES: Array<{ id: Exclude<ArMode, "off">; name: string }> = [
-  { id: "up", name: "Up only" },
-  { id: "down", name: "Down only" },
-  { id: "both", name: "Up or Down" },
+  { id: "up", name: "Sadece yukarı" },
+  { id: "down", name: "Sadece aşağı" },
+  { id: "both", name: "Yukarı ya da aşağı" },
 ];
 const SHAPES: Array<{ id: Shape; name: string }> = [
   { id: "bid_ask", name: "Bid-Ask" },
@@ -103,13 +103,13 @@ const CARDS: CardDef[] = [
             </label>
           </>
         )}
-        {v.mode === "precision_hybrid" && <div className="hint">Hassas hibrit seçili: ayarı RL (Reshape liquidity) kartında.</div>}
+        {v.mode === "precision_hybrid" && <div className="hint">Hassas hibrit seçili: ayarı RL (Likiditeyi yeniden şekillendir) kartında.</div>}
       </>
     ),
   },
   {
     code: "RL",
-    name: "Reshape liquidity",
+    name: "Likiditeyi yeniden şekillendir",
     group: "management",
     desc: "Aralık sabit kalır; fiyat belirli sayıda bin kayınca likidite yeni fiyatın etrafına %50 Spot + %50 Bid-Ask olarak yeniden dağıtılır (Precision Hybrid). Açıkken flip yapılmaz; ikisi aynı anda çalışmaz.",
     on: (v) => v.mode === "precision_hybrid",
@@ -117,7 +117,7 @@ const CARDS: CardDef[] = [
     summary: (v) => (v.mode === "precision_hybrid" ? `${v.reshapeBins} bin` : ""),
     body: (v, set) => (
       <label className="field">
-        Allowed bin movement
+        İzin verilen bin kayması
         <input type="number" min={1} max={51} value={v.reshapeBins} onChange={(e) => set({ reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} />
         <span className="hint">Fiyat son şekillendirmeden bu kadar bin kayınca yeniden dağıtılır (1–51).</span>
       </label>
@@ -125,7 +125,7 @@ const CARDS: CardDef[] = [
   },
   {
     code: "AR",
-    name: "Auto-rebalance",
+    name: "Otomatik aralık taşıma",
     group: "management",
     desc: "Fiyat aralığın dışına çıkınca bütün aralık fiyatın geldiği yere taşınır; genişlik aynı kalır, swap yapılmaz. Up: fiyat üstten çıkınca SOL yeni fiyatın hemen altına konur. Down: alttan çıkınca token yeni fiyatın hemen üstüne konur.",
     on: (v) => v.arMode !== "off",
@@ -134,21 +134,21 @@ const CARDS: CardDef[] = [
     body: (v, set) => (
       <>
         <label className="field">
-          Direction
+          Yön
           <select value={v.arMode === "off" ? "up" : v.arMode} onChange={(e) => set({ arMode: e.target.value as ArMode })}>{AR_MODES.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
         </label>
         <label className="field">
-          Buffer (bins)
+          Tampon (bin)
           <input type="number" min={0} max={100} value={v.arBufferBins} onChange={(e) => set({ arBufferBins: Math.min(100, Math.max(0, Math.round(Number(e.target.value) || 0))) })} />
           <span className="hint">Fiyat aralığın bu kadar bin dışına çıkmadan taşınmaz. 0 = hemen.</span>
         </label>
         <label className="field">
-          Cooldown (dk)
+          Bekleme süresi (dk)
           <input type="number" min={0} max={1440} value={v.arCooldownMinutes} onChange={(e) => set({ arCooldownMinutes: Math.min(1440, Math.max(0, Number(e.target.value) || 0)) })} />
           <span className="hint">Pozisyondaki son işlemden sonra bu kadar beklenir. Her taşıma birkaç işlem ücreti ve rent demektir.</span>
         </label>
         <label className="field">
-          Shape
+          Şekil
           <select value={v.arShape} onChange={(e) => set({ arShape: e.target.value as Shape })}>{SHAPES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
           <span className="hint">Taşındıktan sonraki likidite şekli.</span>
         </label>
@@ -157,37 +157,37 @@ const CARDS: CardDef[] = [
   },
   {
     code: "AC",
-    name: "Auto-compound",
+    name: "Otomatik compound",
     group: "management",
-    desc: "Biriken fee'ler bu aralıkla claim edilip pozisyona geri eklenir. Fee'ler işlem ücretine değmeyecek kadar azsa beklenir. Auto-accumulate ile aynı anda açık olamaz.",
+    desc: "Biriken fee'ler bu aralıkla claim edilip pozisyona geri eklenir. Fee'ler işlem ücretine değmeyecek kadar azsa beklenir. Fee biriktirme (AA) ile aynı anda açık olamaz.",
     on: (v) => v.compoundMinutes !== null && !v.accumulateFees,
     toggle: (v, on) => (on ? { compoundMinutes: v.compoundMinutes ?? 60, accumulateFees: false } : { compoundMinutes: null }),
     summary: (v) => (v.compoundMinutes === null ? "" : `${v.compoundMinutes} dk`),
     body: (v, set) => (
       <label className="field">
-        Interval (dk)
+        Aralık (dk)
         <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
       </label>
     ),
   },
   {
     code: "AA",
-    name: "Auto-accumulate Fees",
+    name: "Fee'leri SOL olarak biriktir",
     group: "management",
-    desc: "Biriken fee'ler bu aralıkla claim edilir, token fee'leri SOL'e satılır ve SOL bot cüzdanında birikir (pozisyona eklenmez). Auto-compound ile aynı anda açık olamaz.",
+    desc: "Biriken fee'ler bu aralıkla claim edilir, token fee'leri SOL'e satılır ve SOL bot cüzdanında birikir (pozisyona eklenmez). Otomatik compound (AC) ile aynı anda açık olamaz.",
     on: (v) => v.compoundMinutes !== null && v.accumulateFees,
     toggle: (v, on) => (on ? { compoundMinutes: v.compoundMinutes ?? 60, accumulateFees: true } : { compoundMinutes: null, accumulateFees: false }),
     summary: (v) => (v.compoundMinutes === null ? "" : `${v.compoundMinutes} dk · SOL`),
     body: (v, set) => (
       <label className="field">
-        Interval (dk)
+        Aralık (dk)
         <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
       </label>
     ),
   },
   {
     code: "TP",
-    name: "Take Profit",
+    name: "Kâr al",
     group: "exits",
     desc: "Pozisyonun kârı (claim edilen fee'ler dahil) bu yüzdeye ulaşınca pozisyon kapatılır ve token SOL'e çevrilir.",
     on: (v) => v.takeProfitPct !== null,
@@ -195,56 +195,56 @@ const CARDS: CardDef[] = [
     summary: (v) => pct(v.takeProfitPct),
     body: (v, set) => (
       <label className="field">
-        Take profit (%)
+        Kâr al (%)
         <input type="number" min={0.1} step="0.5" value={v.takeProfitPct ?? 10} onChange={(e) => set({ takeProfitPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
       </label>
     ),
   },
   {
     code: "SL",
-    name: "Stop Loss",
+    name: "Zarar durdur",
     group: "exits",
-    desc: "Zarar bu yüzdeye inince pozisyon kapatılır. İstersen hemen satmak yerine dipten bir tepki beklenir (Stop after bounce); Hard stop ise beklemeden kapatır.",
+    desc: "Zarar bu yüzdeye inince pozisyon kapatılır. İstersen hemen satmak yerine dipten bir tepki beklenir (dipten tepki); kesin zarar durdur ise beklemeden kapatır.",
     on: (v) => v.stopLossPct !== null,
     toggle: (_v, on) => ({ stopLossPct: on ? 10 : null, ...(on ? {} : { slBouncePct: null, hardStopPct: null }) }),
-    summary: (v) => `${pct(v.stopLossPct)}${v.slBouncePct ? ` · bounce ${v.slBouncePct}` : ""}${v.hardStopPct ? ` · hard %${v.hardStopPct}` : ""}`,
+    summary: (v) => `${pct(v.stopLossPct)}${v.slBouncePct ? ` · tepki ${v.slBouncePct}` : ""}${v.hardStopPct ? ` · kesin %${v.hardStopPct}` : ""}`,
     body: (v, set) => (
       <>
         <label className="field">
-          Stop loss (%)
+          Zarar durdur (%)
           <input type="number" min={0.1} step="0.5" value={v.stopLossPct ?? 10} onChange={(e) => set({ stopLossPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
         </label>
-        <NumField label="Stop after bounce (puan)" value={v.slBouncePct} onChange={(x) => set({ slBouncePct: x })} hint="SL'de hemen satma; PnL dipten bu kadar puan toparlanınca kapat. Boş = kapalı." />
-        <NumField label="Hard stop (%)" value={v.hardStopPct} onChange={(x) => set({ hardStopPct: x })} hint="Bu zararda beklemeden kapatır; SL'den derin olmalı. Boş = kapalı." />
+        <NumField label="Dipten tepki (puan)" value={v.slBouncePct} onChange={(x) => set({ slBouncePct: x })} hint="SL'de hemen satma; PnL dipten bu kadar puan toparlanınca kapat. Boş = kapalı." />
+        <NumField label="Kesin zarar durdur (%)" value={v.hardStopPct} onChange={(x) => set({ hardStopPct: x })} hint="Bu zararda beklemeden kapatır; SL'den derin olmalı. Boş = kapalı." />
       </>
     ),
   },
   {
     code: "TS",
-    name: "Trailing Stop",
+    name: "İz süren stop",
     group: "exits",
-    desc: "Pozisyon kâra geçtikten sonra zirve değerinden bu kadar düşerse kapatılır. Kârda değilken Stop Loss geçerlidir.",
+    desc: "Pozisyon kâra geçtikten sonra zirve değerinden bu kadar düşerse kapatılır. Kârda değilken zarar durdur geçerlidir.",
     on: (v) => v.trailingStopPct !== null,
     toggle: (_v, on) => ({ trailingStopPct: on ? 5 : null }),
     summary: (v) => pct(v.trailingStopPct),
     body: (v, set) => (
       <label className="field">
-        Trailing stop (%)
+        İz süren stop (%)
         <input type="number" min={0.1} step="0.5" value={v.trailingStopPct ?? 5} onChange={(e) => set({ trailingStopPct: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
       </label>
     ),
   },
   {
     code: "OR",
-    name: "Out of range above",
+    name: "Aralık üstünde kapat",
     group: "exits",
-    desc: "Fiyat aralığın üstünde (hepsi SOL) bu kadar dakika kalırsa pozisyon kapatılır. Auto-rebalance Up açıksa aralık önce taşınır, bu kural ancak taşınamazsa devreye girer.",
+    desc: "Fiyat aralığın üstünde (hepsi SOL) bu kadar dakika kalırsa pozisyon kapatılır. Otomatik aralık taşıma (yukarı) açıksa aralık önce taşınır, bu kural ancak taşınamazsa devreye girer.",
     on: (v) => v.oorAboveMinutes !== null,
     toggle: (_v, on) => ({ oorAboveMinutes: on ? 60 : null }),
     summary: (v) => (v.oorAboveMinutes === null ? "" : `${v.oorAboveMinutes} dk`),
     body: (v, set) => (
       <label className="field">
-        Minutes above range
+        Aralık üstünde süre (dk)
         <input type="number" min={1} value={v.oorAboveMinutes ?? 60} onChange={(e) => set({ oorAboveMinutes: Number(e.target.value) > 0 ? Math.round(Number(e.target.value)) : null })} />
       </label>
     ),
@@ -261,49 +261,84 @@ function NumField({ label, value, onChange, hint }: { label: string; value: numb
   );
 }
 
-export function AutomationCards({ value, onChange, groups = ["management", "exits"], disabled }: { value: AutoConfig; onChange: (v: AutoConfig) => void; groups?: Array<"management" | "exits">; disabled?: boolean }) {
+/** One settings card (shared look): on/off mark, code chip, name, summary, "+" for the settings, description. */
+export function SettingCard({ code, name, on, onToggle, summary, desc, children, disabled, open, onOpen }: {
+  code: string;
+  name: string;
+  on: boolean;
+  onToggle?: (on: boolean) => void;
+  summary?: string;
+  desc?: ReactNode;
+  children?: ReactNode;
+  disabled?: boolean;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+}) {
+  const expandable = !!children;
+  const head = () => (expandable ? onOpen(!open) : onToggle?.(!on));
+  return (
+    <div className={`ac-card${open && expandable ? " open" : ""}`}>
+      <div className="ac-head">
+        {onToggle ? (
+          <button
+            type="button"
+            className={`ac-state ${on ? "on" : "off"}`}
+            aria-label={`${name}: ${on ? "açık" : "kapalı"}`}
+            title={on ? "Kapat" : "Aç"}
+            disabled={disabled}
+            onClick={() => {
+              onToggle(!on);
+              if (!on && expandable) onOpen(true);
+            }}
+          >
+            {on ? "✓" : "✕"}
+          </button>
+        ) : (
+          <span className="ac-state on" aria-hidden>•</span>
+        )}
+        <button type="button" className="ac-title" onClick={head} disabled={disabled && !expandable}>
+          <span className="ac-code">{code}</span>
+          <span className="ac-name">{name}</span>
+          <span className="ac-sum">{on ? summary ?? "" : "Kapalı"}</span>
+        </button>
+        {expandable && (
+          <button type="button" className="ac-plus" aria-label={open ? "Ayarları kapat" : "Ayarları aç"} onClick={() => onOpen(!open)}>
+            {open ? "−" : "+"}
+          </button>
+        )}
+      </div>
+      {desc && <p className="ac-desc">{desc}</p>}
+      {open && expandable && (
+        <div className="ac-body">
+          {onToggle && !on && <div className="hint">Bu kural kapalı. Açmak için soldaki işarete bas.</div>}
+          <fieldset disabled={disabled || !on} className="ac-fields">{children}</fieldset>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AutomationCards({ value, onChange, groups = ["management", "exits"], exclude = [], disabled }: { value: AutoConfig; onChange: (v: AutoConfig) => void; groups?: Array<"management" | "exits">; exclude?: string[]; disabled?: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const set: Patch = (p) => onChange({ ...value, ...p });
   return (
     <div className="ac-list">
-      {CARDS.filter((c) => groups.includes(c.group)).map((c) => {
-        const on = c.on(value);
-        const isOpen = open === c.code;
-        return (
-          <div key={c.code} className={`ac-card${isOpen ? " open" : ""}`}>
-            <div className="ac-head">
-              <button
-                type="button"
-                className={`ac-state ${on ? "on" : "off"}`}
-                aria-label={`${c.name}: ${on ? "açık" : "kapalı"}`}
-                title={on ? "Kapat" : "Aç"}
-                disabled={disabled}
-                onClick={() => {
-                  set(c.toggle(value, !on));
-                  if (!on) setOpen(c.code);
-                }}
-              >
-                {on ? "✓" : "✕"}
-              </button>
-              <button type="button" className="ac-title" onClick={() => setOpen(isOpen ? null : c.code)}>
-                <span className="ac-code">{c.code}</span>
-                <span className="ac-name">{c.name}</span>
-                <span className="ac-sum">{on ? c.summary(value) : "Off"}</span>
-              </button>
-              <button type="button" className="ac-plus" aria-label={isOpen ? "Ayarları kapat" : "Ayarları aç"} onClick={() => setOpen(isOpen ? null : c.code)}>
-                {isOpen ? "−" : "+"}
-              </button>
-            </div>
-            <p className="ac-desc">{c.desc}</p>
-            {isOpen && (
-              <div className="ac-body">
-                {!on && <div className="hint">Bu kural kapalı. Açmak için soldaki işarete bas.</div>}
-                <fieldset disabled={disabled || !on} className="ac-fields">{c.body(value, set)}</fieldset>
-              </div>
-            )}
-          </div>
-        );
-      })}
+      {CARDS.filter((c) => groups.includes(c.group) && !exclude.includes(c.code)).map((c) => (
+        <SettingCard
+          key={c.code}
+          code={c.code}
+          name={c.name}
+          on={c.on(value)}
+          onToggle={(on) => set(c.toggle(value, on))}
+          summary={c.summary(value)}
+          desc={c.desc}
+          disabled={disabled}
+          open={open === c.code}
+          onOpen={(o) => setOpen(o ? c.code : null)}
+        >
+          {c.body(value, set)}
+        </SettingCard>
+      ))}
     </div>
   );
 }

@@ -196,7 +196,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 
 /* ── Dialog ─────────────────────────────────────── */
 .overlay { position: fixed; inset: 0; background: rgba(10, 12, 16, 0.5); display: grid; place-items: center; z-index: 50; padding: 16px; }
-.dialog { width: min(920px, 100%); max-height: calc(100vh - 32px); display: grid; grid-template-rows: auto 1fr auto; background: var(--surface); border-radius: 14px; border: 1px solid var(--border); overflow: hidden; }
+.dialog { width: min(920px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); display: grid; grid-template-rows: auto 1fr auto; background: var(--surface); border-radius: 14px; border: 1px solid var(--border); overflow: hidden; }
 .dialog-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .dialog-head h2 { margin: 0; font-size: 17px; }
 .dialog-body { display: grid; grid-template-columns: 250px 1fr; min-height: 0; }
@@ -208,7 +208,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 .step-num { width: 20px; height: 20px; border-radius: 6px; display: inline-grid; place-items: center; font-size: 11.5px; background: var(--border); color: var(--muted); }
 .step.active .step-num { background: var(--accent); color: var(--accent-ink); }
 .step-sum { font-size: 12px; color: var(--muted); padding-left: 28px; }
-.step-panel { padding: 18px 20px; overflow-y: auto; }
+.step-panel { padding: 18px 20px 28px; overflow-y: auto; min-height: 0; }
+.step-head { margin-bottom: 14px; }
+.step-head p { margin: 0; }
+.step-panel .ac-list > .hint { margin: 4px 0 0; }
 .step-panel h3 { margin: 0 0 4px; font-size: 16px; }
 .step-panel > p { margin: 0 0 16px; color: var(--muted); }
 .dialog-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
@@ -429,9 +432,12 @@ tr.grouped td { border-top: 0; }
   .page { padding: 16px; }
   .grid-kpi { grid-template-columns: 1fr; }
   .row { grid-template-columns: 1fr; }
-  .dialog-body { grid-template-columns: 1fr; }
+  .dialog-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .steps { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
-  .step { min-width: 150px; }
+  .step { min-width: 0; width: auto; flex: none; padding: 8px 10px; }
+  .step .step-sum { display: none; }
+  .steps .note { display: none; }
+  .step-panel { padding: 14px 14px 24px; }
   .hide-sm { display: none; }
 }
 

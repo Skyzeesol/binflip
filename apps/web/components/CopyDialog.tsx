@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { api, patch, post } from "@/lib/api";
-import { MODE_TR, SELL_STYLES, type SellStyle } from "@/lib/format";
-import type { CopySettings, Leader, ManagementMode, Strategy } from "@/lib/types";
+import { AutomationCards, MODE_TR_TR, SELL_STYLE_TR, SettingCard, type AutoConfig } from "@/components/AutomationCards";
+import type { CopySettings, Leader, Strategy } from "@/lib/types";
 
 /** LP Agent's defaults for a new copy, plus ours for step 6. */
 export const DEFAULT_SETTINGS: CopySettings = {
@@ -14,18 +14,11 @@ export const DEFAULT_SETTINGS: CopySettings = {
   management: { mode: "staged_flip", flipThresholdPct: 10, reshapeBins: 12, compoundMinutes: null, convertFeesToSol: false },
 };
 
-const STRATS: Array<{ id: Strategy; label: string; hint: string }> = [
-  { id: "spot", label: "Spot", hint: "eşit dağılım" },
-  { id: "curve", label: "Curve", hint: "fiyatın yakınında yoğun" },
-  { id: "bid_ask", label: "BidAsk", hint: "kenarlarda yoğun" },
-  { id: "custom", label: "Custom", hint: "diğer şekiller" },
-];
-
-const MODES: Array<{ id: ManagementMode; hint: string }> = [
-  { id: "mirror", hint: "Liderin yaptığını aynen yap, kendi kuralımız yok (TP/SL hariç)." },
-  { id: "staged_flip", hint: "Fiyat eşik kadar düşünce token'a dönmüş bin'leri fiyatın üstüne taşı. Aşağıdaki SOL'e dokunma." },
-  { id: "bottom_flip", hint: "Aralığın altına çıkınca (hepsi token) tamamını fiyatın üstüne bid-ask olarak koy." },
-  { id: "precision_hybrid", hint: "Fiyat aralığın içinde kaldıkça likiditeyi yeni fiyatın etrafına %50 Spot + %50 Bid-Ask olarak yeniden dağıtır (tek işlem, aralık aynı kalır, swap yok). Fiyat aşağıdaki bin sayısı kadar kayınca tetiklenir." },
+const STRATS: Array<{ id: Strategy; code: string; label: string; hint: string }> = [
+  { id: "spot", code: "SP", label: "Spot", hint: "Likidite aralığa eşit dağıtılmış pozisyonlar." },
+  { id: "curve", code: "CV", label: "Curve", hint: "Likiditesi fiyatın yakınında yoğun pozisyonlar." },
+  { id: "bid_ask", code: "BA", label: "Bid-Ask", hint: "Likiditesi aralığın kenarlarında yoğun pozisyonlar." },
+  { id: "custom", code: "OZ", label: "Özel", hint: "Bu üçüne uymayan diğer şekiller." },
 ];
 
 const num = (v: string) => (v.trim() === "" ? null : Number(v));
@@ -41,6 +34,37 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
   const [error, setError] = useState<string | null>(null);
 
   const set = <K extends keyof CopySettings>(k: K, v: Partial<CopySettings[K]>) => setS((p) => ({ ...p, [k]: { ...p[k], ...v } }));
+  const [open, setOpen] = useState<string | null>("KB");
+  const go = (i: number) => {
+    setStep(i);
+    setOpen(i === 0 ? "KB" : null);
+  };
+
+  // Exit rules and management use the same cards as Settings (AR is not offered: copies follow the leader's moves).
+  const auto: AutoConfig = {
+    mode: s.management.mode,
+    flipThresholdPct: s.management.flipThresholdPct,
+    sellStyle: s.management.sellStyle ?? "above_price",
+    reshapeBins: s.management.reshapeBins ?? 12,
+    compoundMinutes: s.management.compoundMinutes,
+    accumulateFees: s.management.convertFeesToSol,
+    arMode: "off",
+    arBufferBins: 0,
+    arCooldownMinutes: 0,
+    arShape: "bid_ask",
+    takeProfitPct: s.exit.takeProfitPct,
+    stopLossPct: s.exit.stopLossPct,
+    trailingStopPct: s.exit.trailingStopPct,
+    slBouncePct: s.exit.slBouncePct ?? null,
+    hardStopPct: s.exit.hardStopPct ?? null,
+    oorAboveMinutes: s.exit.oorAboveMinutes ?? null,
+  };
+  const setAuto = (v: AutoConfig) =>
+    setS((p) => ({
+      ...p,
+      exit: { ...p.exit, takeProfitPct: v.takeProfitPct, stopLossPct: v.stopLossPct, trailingStopPct: v.trailingStopPct, slBouncePct: v.slBouncePct, hardStopPct: v.hardStopPct, oorAboveMinutes: v.oorAboveMinutes },
+      management: { ...p.management, mode: v.mode, flipThresholdPct: v.flipThresholdPct, sellStyle: v.sellStyle, reshapeBins: v.reshapeBins, compoundMinutes: v.compoundMinutes, convertFeesToSol: v.accumulateFees },
+    }));
 
   // LP Agent dialog: suggested % (our net worth ÷ leader's) and the High-frequency warning.
   const [ins, setIns] = useState<Insights | null>(null);
@@ -52,24 +76,25 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
     return () => clearTimeout(t);
   }, [target]);
 
+  const sizeMain = s.sizing.mode === "fixed_sol" ? `${s.sizing.fixedSol ?? "?"} SOL` : `%${s.sizing.percent ?? "—"}`;
   const sizeSum =
     s.sizing.mode === "fixed_sol"
-      ? `${s.sizing.fixedSol ?? "?"} SOL sabit`
+      ? `${s.sizing.fixedSol ?? "?"} SOL sabit${s.sizing.maxPerTxSol ? `, işlem başı en fazla ${s.sizing.maxPerTxSol} SOL` : ""}`
       : `%${s.sizing.percent ?? "—"}${s.sizing.maxPerTxSol ? `, işlem başı en fazla ${s.sizing.maxPerTxSol} SOL` : ", üst sınır yok"}`;
-  const exitSum = [s.exit.takeProfitPct ? `TP %${s.exit.takeProfitPct}` : null, s.exit.stopLossPct ? `SL %${s.exit.stopLossPct}` : null, s.exit.trailingStopPct ? `trailing %${s.exit.trailingStopPct}` : null, s.exit.slBouncePct ? `dipten +${s.exit.slBouncePct} puan` : null, s.exit.hardStopPct ? `hard stop %${s.exit.hardStopPct}` : null, s.exit.oorAboveMinutes ? `aralık üstü ${s.exit.oorAboveMinutes} dk` : null]
+  const exitSum = [s.exit.takeProfitPct ? `TP %${s.exit.takeProfitPct}` : null, s.exit.stopLossPct ? `SL %${s.exit.stopLossPct}` : null, s.exit.trailingStopPct ? `iz süren %${s.exit.trailingStopPct}` : null, s.exit.slBouncePct ? `dipten +${s.exit.slBouncePct} puan` : null, s.exit.hardStopPct ? `kesin zarar durdur %${s.exit.hardStopPct}` : null, s.exit.oorAboveMinutes ? `aralık üstü ${s.exit.oorAboveMinutes} dk` : null]
     .filter(Boolean)
     .join(" · ") || "Sadece liderle çık";
   const copySum = `DLMM: ${s.copy.dlmmStrategies.length === 4 ? "hepsi" : s.copy.dlmmStrategies.join(", ") || "hiçbiri"}${s.copy.dammV2 ? " · DAMM V2" : ""}`;
   const protSum = [s.protection.memeProtection ? "Meme koruması" : null, s.protection.smartTokenRetention ? `Token tutma ${s.protection.strHoldSeconds} sn` : null].filter(Boolean).join(" · ") || "Kapalı";
-  const mgmtSum = `${MODE_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.sellStyle && s.management.sellStyle !== "above_price" ? ` · ${SELL_STYLES.find((x) => x.id === s.management.sellStyle)?.name}` : ""}${s.management.compoundMinutes ? ` · compound ${s.management.compoundMinutes} dk` : ""}`;
+  const mgmtSum = `${MODE_TR_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.sellStyle && s.management.sellStyle !== "above_price" ? ` · ${SELL_STYLE_TR[s.management.sellStyle]}` : ""}${s.management.compoundMinutes ? ` · ${s.management.convertFeesToSol ? "fee biriktir" : "compound"} ${s.management.compoundMinutes} dk` : ""}`;
 
   const steps = [
-    { title: "Sizing", sum: sizeSum },
-    { title: "Exit Rules", sum: exitSum },
-    { title: "What to Copy", sum: copySum },
-    { title: "Protection", sum: protSum },
-    { title: "Label", sum: isNew ? label || "—" : label },
-    { title: "Management", sum: mgmtSum, ours: true },
+    { title: "Boyut", sum: sizeSum, desc: "Liderin her pozisyonunun ne kadarını kopyalayacağın." },
+    { title: "Çıkış kuralları", sum: exitSum, desc: "Kopya, lider kapatmadan önce kendi kendine ne zaman kapanır. Hangisi önce gelirse." },
+    { title: "Ne kopyalanacak", sum: copySum, desc: "Kapalı olan tipteki lider pozisyonları atlanır." },
+    { title: "Koruma", sum: protSum, desc: "Bu liderin işlemlerinde botun davranışını değiştiren korumalar." },
+    { title: "Etiket", sum: isNew ? label || "—" : label, desc: "Listelerde ve kayıtlarda bu cüzdanın adı." },
+    { title: "Yönetim", sum: mgmtSum, desc: "Bizim farkımız: kopyalanan pozisyonu kendi kurallarımızla yönetmek. Otomatik aralık taşıma kopyalarda yok; lider taşıyınca kopya da taşınır.", ours: true },
   ];
 
   const save = async () => {
@@ -91,7 +116,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
     <div className="overlay" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="dialog-head">
-          <h2>{isNew ? "Copy a new wallet" : `${leader.label} — copy settings`}</h2>
+          <h2>{isNew ? "Yeni cüzdan kopyala" : `${leader.label} — kopya ayarları`}</h2>
           <div className="spacer" />
           <button className="btn btn-sm btn-ghost" onClick={onClose} aria-label="Kapat">✕</button>
         </div>
@@ -99,7 +124,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
         <div className="dialog-body">
           <div className="steps">
             {steps.map((st, i) => (
-              <button key={st.title} className={`step ${i === step ? "active" : ""} ${st.ours ? "ours" : ""}`} onClick={() => setStep(i)}>
+              <button key={st.title} className={`step ${i === step ? "active" : ""} ${st.ours ? "ours" : ""}`} onClick={() => go(i)}>
                 <span className="step-title"><span className="step-num">{i + 1}</span>{st.title}</span>
                 <span className="step-sum">{st.sum}</span>
               </button>
@@ -108,119 +133,132 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
           </div>
 
           <div className="step-panel">
+            <div className="step-head"><h3>{steps[step].title}</h3><p className="muted">{steps[step].desc}</p></div>
+
             {step === 0 && (
-              <div className="stack">
-                <div><h3>Sizing</h3><p className="muted">Liderin her pozisyonunun ne kadarını kopyalayacağınız.</p></div>
-                <div className="row">
-                  <label className="check"><input type="radio" checked={s.sizing.mode === "percent_of_leader"} onChange={() => set("sizing", { mode: "percent_of_leader" })} /><span>Copy % of leader<div className="hint">Her pozisyon bu oranda ölçeklenir.</div></span></label>
-                  <label className="check"><input type="radio" checked={s.sizing.mode === "fixed_sol"} onChange={() => set("sizing", { mode: "fixed_sol" })} /><span>Fixed SOL<div className="hint">Her yeni pozisyon aynı tutarla açılır.</div></span></label>
-                </div>
+              <div className="ac-list">
                 {ins?.highFrequency && (
                   <div className="banner banner-warn" style={{ margin: 0, display: "block" }}>
-                    <b>Yüksek frekans:</b> bu cüzdan pozisyonlarını ortalama {ins.avgHoldMinutes?.toFixed(0)} dakika tutuyor. Her flip'te giriş swap'ı, çıkış swap'ı ve ağ ücreti ödersiniz.
+                    <b>Yüksek frekans:</b> bu cüzdan pozisyonlarını ortalama {ins.avgHoldMinutes?.toFixed(0)} dakika tutuyor. Her kopyada giriş swap'ı, çıkış swap'ı ve ağ ücreti ödersin.
                     {ins.reAdd1mPct !== null && ins.reAdd1mPct >= 20 && (
-                      <> Çıkışlarının %{ins.reAdd1mPct.toFixed(0)}'inde aynı token'ı 1 dakika içinde geri ekliyor. <button className="btn btn-sm" onClick={() => set("protection", { smartTokenRetention: true })}>Smart Token Retention'ı aç</button></>
+                      <> Çıkışlarının %{ins.reAdd1mPct.toFixed(0)}'inde aynı token'ı 1 dakika içinde geri ekliyor. <button className="btn btn-sm" onClick={() => set("protection", { smartTokenRetention: true })}>Akıllı token tutmayı aç</button></>
                     )}
                   </div>
                 )}
-                {s.sizing.mode === "percent_of_leader" ? (
-                  <label className="field">Copy %<input type="number" min={1} max={10000} value={str(s.sizing.percent)} onChange={(e) => set("sizing", { percent: num(e.target.value) })} /><span className="hint">1–10000. {ins?.suggestedPct != null ? <>Önerilen: <b>%{ins.suggestedPct.toFixed(2)}</b> (sizin {ins.ourNetWorthSol?.toFixed(2)} SOL ÷ liderin {ins.leaderNetWorthSol?.toFixed(2)} SOL) <button className="btn btn-sm" onClick={() => set("sizing", { percent: Math.max(1, Math.round(ins.suggestedPct! * 100) / 100) })}>Uygula</button></> : "Önerilen: sizin net varlığınız ÷ liderin net varlığı."}{ins?.suggestedPct != null && ins.suggestedPct <= 1 ? " Lider sizden çok büyük: işlem başı üst sınır koymanız önerilir." : ""}</span></label>
-                ) : (
-                  <label className="field">SOL per position<input type="number" min={0} step="0.01" value={str(s.sizing.fixedSol)} onChange={(e) => set("sizing", { fixedSol: num(e.target.value) })} /></label>
-                )}
-                <div className="row">
-                  <label className="field">Max Increase Amount per Tx (SOL)<input type="number" min={0} step="0.01" placeholder="sınırsız" value={str(s.sizing.maxPerTxSol)} onChange={(e) => set("sizing", { maxPerTxSol: num(e.target.value) })} /><span className="hint">Her açma ve eklemede üst sınır. Boş = sınırsız. Açılış kısılırsa sonraki eklemeler aynı küçük oranla yapılır (30 gün).</span></label>
-                  <label className="field">Max per position (SOL)<input type="number" min={0} step="0.01" placeholder="sınırsız" value={str(s.sizing.maxPerPositionSol)} onChange={(e) => set("sizing", { maxPerPositionSol: num(e.target.value) })} /><span className="hint">Bir pozisyona toplam yatırılabilecek tutar.</span></label>
-                </div>
+                <SettingCard code="KB" name="Kopya boyutu" on summary={sizeMain} desc="Liderin her pozisyonunun ne kadarını kopyalayacağın: liderin yüzdesi ya da her pozisyonda sabit SOL." open={open === "KB"} onOpen={(o) => setOpen(o ? "KB" : null)}>
+                  <label className="field">
+                    Yöntem
+                    <select value={s.sizing.mode} onChange={(e) => set("sizing", { mode: e.target.value as CopySettings["sizing"]["mode"] })}>
+                      <option value="percent_of_leader">Liderin yüzdesi</option>
+                      <option value="fixed_sol">Sabit SOL</option>
+                    </select>
+                  </label>
+                  {s.sizing.mode === "percent_of_leader" ? (
+                    <label className="field">
+                      Kopya yüzdesi (%)
+                      <input type="number" min={1} max={10000} value={str(s.sizing.percent)} onChange={(e) => set("sizing", { percent: num(e.target.value) })} />
+                      <span className="hint">
+                        1–10000.{" "}
+                        {ins?.suggestedPct != null ? (
+                          <>Önerilen: <b>%{ins.suggestedPct.toFixed(2)}</b> (senin {ins.ourNetWorthSol?.toFixed(2)} SOL ÷ liderin {ins.leaderNetWorthSol?.toFixed(2)} SOL). <button type="button" className="btn btn-sm" onClick={() => set("sizing", { percent: Math.max(1, Math.round(ins.suggestedPct! * 100) / 100) })}>Uygula</button></>
+                        ) : (
+                          "Önerilen: senin net varlığın ÷ liderin net varlığı."
+                        )}
+                        {ins?.suggestedPct != null && ins.suggestedPct <= 1 ? " Lider senden çok büyük: işlem başı üst sınır koyman önerilir." : ""}
+                      </span>
+                    </label>
+                  ) : (
+                    <label className="field">
+                      Pozisyon başına SOL
+                      <input type="number" min={0} step="0.01" value={str(s.sizing.fixedSol)} onChange={(e) => set("sizing", { fixedSol: num(e.target.value) })} />
+                    </label>
+                  )}
+                </SettingCard>
+                <SettingCard code="TX" name="İşlem başı üst sınır" on={s.sizing.maxPerTxSol !== null} onToggle={(on) => set("sizing", { maxPerTxSol: on ? 1 : null })} summary={`${s.sizing.maxPerTxSol} SOL`} desc="Her açma ve eklemede en fazla bu kadar SOL. Açılış kısılırsa sonraki eklemeler aynı küçük oranla yapılır (30 gün)." open={open === "TX"} onOpen={(o) => setOpen(o ? "TX" : null)}>
+                  <label className="field">
+                    En fazla (SOL)
+                    <input type="number" min={0.01} step="0.01" value={str(s.sizing.maxPerTxSol)} onChange={(e) => set("sizing", { maxPerTxSol: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
+                  </label>
+                </SettingCard>
+                <SettingCard code="PS" name="Pozisyon başı üst sınır" on={s.sizing.maxPerPositionSol !== null} onToggle={(on) => set("sizing", { maxPerPositionSol: on ? 1 : null })} summary={`${s.sizing.maxPerPositionSol} SOL`} desc="Bir kopyaya toplamda yatırılabilecek en fazla SOL." open={open === "PS"} onOpen={(o) => setOpen(o ? "PS" : null)}>
+                  <label className="field">
+                    En fazla (SOL)
+                    <input type="number" min={0.01} step="0.01" value={str(s.sizing.maxPerPositionSol)} onChange={(e) => set("sizing", { maxPerPositionSol: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
+                  </label>
+                </SettingCard>
               </div>
             )}
 
             {step === 1 && (
-              <div className="stack">
-                <div><h3>Exit Rules</h3><p className="muted">Kopya, lider kapatmadan önce kendi kendine ne zaman kapanır. Hangisi önce gelirse.</p></div>
-                <label className="check"><input type="checkbox" checked={s.exit.withLeader} onChange={(e) => set("exit", { withLeader: e.target.checked })} /><span>Exit with leader<div className="hint">Lider kapatınca kopya da kapanır.</div></span></label>
-                <label className="check"><input type="checkbox" checked={s.exit.followExitsWhilePaused} onChange={(e) => set("exit", { followExitsWhilePaused: e.target.checked })} /><span>Duraklatılmışken de çıkışları takip et<div className="hint">Kapalıyken (LP Agent gibi) duraklatılan cüzdandan kapanışlar dahil hiçbir şey kopyalanmaz; açık kopyalar kendi TP/SL'leriyle kalır.</div></span></label>
-                <div className="row">
-                  <label className="field">Take profit (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.takeProfitPct)} onChange={(e) => set("exit", { takeProfitPct: num(e.target.value) })} /></label>
-                  <label className="field">Stop loss (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.stopLossPct)} onChange={(e) => set("exit", { stopLossPct: num(e.target.value) })} /><span className="hint">0 ya da boş = kapalı. %15 civarı yaygın bir başlangıç. Çok sıkı tutmak her dalgalanmada çıkış ücreti ödetir. TP/SL açılışta kopyaya yazılır; sonradan değiştirmek açık kopyaları etkilemez.</span></label>
-                </div>
-                <label className="field">Trailing stop (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.trailingStopPct)} onChange={(e) => set("exit", { trailingStopPct: num(e.target.value) })} /><span className="hint">Pozisyon bir kez kâra geçtikten sonra, zirvesinden bu kadar düşerse kapanır.</span></label>
-                <div className="row">
-                  <label className="field">Stop after bounce (puan)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.slBouncePct)} onChange={(e) => set("exit", { slBouncePct: num(e.target.value) })} /><span className="hint">Doluysa SL dipte hemen satmaz: zarar SL'ye inince kurulur, en dibi izler ve PnL dipten bu kadar puan toparlanınca kapatır. Boş = SL'de hemen kapanır.</span></label>
-                  <label className="field">Hard stop (%)<input type="number" min={0} step="0.5" placeholder="kapalı" value={str(s.exit.hardStopPct)} onChange={(e) => set("exit", { hardStopPct: num(e.target.value) })} /><span className="hint">Tepki beklenmeden bu zararda hemen kapanır. SL'den derin (ya da eşit) olmalı, ör. SL %10 → hard stop %30.</span></label>
-                </div>
-                <label className="field">Out of range above (dk)<input type="number" min={0} step="1" placeholder="kapalı" value={str(s.exit.oorAboveMinutes)} onChange={(e) => set("exit", { oorAboveMinutes: num(e.target.value) })} /><span className="hint">Fiyat aralığın üstünde (pozisyon tamamen SOL, fee kazanmıyor) bu kadar dakika kalırsa kapanır. Fiyat aralığa dönerse sayaç sıfırlanır. Fiyatın altından açılıp düşüş bekleyen pozisyonlar başta zaten aralığın üstündedir; bunu bilerek ayarla.</span></label>
+              <div className="ac-list">
+                <SettingCard code="LC" name="Liderle çık" on={s.exit.withLeader} onToggle={(on) => set("exit", { withLeader: on })} desc="Lider pozisyonunu kapatınca kopya da kapanır." open={false} onOpen={() => undefined} />
+                <SettingCard code="DP" name="Duraklatılmışken de çıkışları takip et" on={s.exit.followExitsWhilePaused} onToggle={(on) => set("exit", { followExitsWhilePaused: on })} desc="Kapalıyken (LP Agent gibi) duraklatılan cüzdandan kapanışlar dahil hiçbir şey kopyalanmaz; açık kopyalar kendi kurallarıyla kalır." open={false} onOpen={() => undefined} />
+                <AutomationCards value={auto} onChange={setAuto} groups={["exits"]} />
+                <p className="hint">Bu kurallar açılışta kopyaya yazılır; sonradan değiştirmek açık kopyaları etkilemez.</p>
               </div>
             )}
 
             {step === 2 && (
-              <div className="stack">
-                <div><h3>What to Copy</h3><p className="muted">İşaretlenmeyen tipteki lider pozisyonları atlanır.</p></div>
-                <div className="row">
-                  {STRATS.map((x) => (
-                    <label key={x.id} className="check">
-                      <input type="checkbox" checked={s.copy.dlmmStrategies.includes(x.id)} onChange={(e) => set("copy", { dlmmStrategies: e.target.checked ? [...s.copy.dlmmStrategies, x.id] : s.copy.dlmmStrategies.filter((y) => y !== x.id) })} />
-                      <span>DLMM {x.label}<div className="hint">{x.hint}</div></span>
-                    </label>
-                  ))}
-                </div>
-                <label className="check"><input type="checkbox" checked={s.copy.dammV2} onChange={(e) => set("copy", { dammV2: e.target.checked })} /><span>DAMM V2<div className="hint">Deneme modunda izlenir. Canlı DAMM V2 kopyası henüz yok.</div></span></label>
+              <div className="ac-list">
+                {STRATS.map((x) => (
+                  <SettingCard key={x.id} code={x.code} name={`DLMM ${x.label}`} on={s.copy.dlmmStrategies.includes(x.id)} onToggle={(on) => set("copy", { dlmmStrategies: on ? [...s.copy.dlmmStrategies, x.id] : s.copy.dlmmStrategies.filter((y) => y !== x.id) })} summary="Kopyalanır" desc={x.hint} open={false} onOpen={() => undefined} />
+                ))}
+                <SettingCard code="D2" name="DAMM V2" on={s.copy.dammV2} onToggle={(on) => set("copy", { dammV2: on })} summary="Kopyalanır" desc="Liderin DAMM V2 pozisyonları da kopyalanır." open={false} onOpen={() => undefined} />
               </div>
             )}
 
             {step === 3 && (
-              <div className="stack">
-                <div><h3>Protection</h3><p className="muted">Bu liderin işlemlerinde botun ne yapacağını değiştiren korumalar.</p></div>
-                <label className="check"><input type="checkbox" checked={s.protection.memeProtection} onChange={(e) => set("protection", { memeProtection: e.target.checked })} /><span>Meme Protection<div className="hint">Yatırımın %95'ten fazlası SOL/USDC/USDT dışı token'daysa açma/ekleme atlanır.</div></span></label>
-                <label className="check"><input type="checkbox" checked={s.protection.smartTokenRetention} onChange={(e) => set("protection", { smartTokenRetention: e.target.checked })} /><span>Smart Token Retention<div className="hint">Lider çekip kısa sürede aynı token'ı geri eklerse, kopya token'ı satmak yerine bir süre tutar ve geri eklemede kullanır (bir satış + bir alım tasarrufu). Tutulan token'ın fiyatı düşebilir; sadece sık geri ekleme yapan liderlerde açın.{ins?.exitSample ? ` Bu cüzdan, çıkışlarının %${ins.reAdd1mPct?.toFixed(0)}'inde 1 dk, %${ins.reAdd5mPct?.toFixed(0)}'inde 5 dk içinde geri ekliyor (${ins.exitSample} çıkış).` : ""}</div></span></label>
-                {s.protection.smartTokenRetention && (
-                  <div className="row">
-                    <label className="field">Hold for<select value={s.protection.strHoldSeconds} onChange={(e) => set("protection", { strHoldSeconds: Number(e.target.value) })}>{[30, 60, 120, 300].map((v) => <option key={v} value={v}>{v < 60 ? `${v} sn` : `${v / 60} dk`}</option>)}</select></label>
-                    <label className="field">Fiyat şu kadar düşerse hemen sat (%)<input type="number" min={0.5} max={50} step="0.5" value={s.protection.strSellOnDropPct} onChange={(e) => set("protection", { strSellOnDropPct: Number(e.target.value) })} /></label>
-                  </div>
-                )}
+              <div className="ac-list">
+                <SettingCard code="MK" name="Meme koruması" on={s.protection.memeProtection} onToggle={(on) => set("protection", { memeProtection: on })} desc="Yatırımın %95'ten fazlası SOL/USDC/USDT dışı token'daysa açma ya da ekleme atlanır." open={false} onOpen={() => undefined} />
+                <SettingCard
+                  code="TT"
+                  name="Akıllı token tutma"
+                  on={s.protection.smartTokenRetention}
+                  onToggle={(on) => set("protection", { smartTokenRetention: on })}
+                  summary={`${s.protection.strHoldSeconds < 60 ? `${s.protection.strHoldSeconds} sn` : `${s.protection.strHoldSeconds / 60} dk`} · %${s.protection.strSellOnDropPct}`}
+                  desc={<>Lider çekip kısa sürede aynı token'ı geri eklerse, kopya token'ı satmak yerine bir süre tutar ve geri eklemede kullanır (bir satış + bir alım tasarrufu). Tutulan token'ın fiyatı düşebilir; sadece sık geri ekleme yapan liderlerde aç.{ins?.exitSample ? ` Bu cüzdan çıkışlarının %${ins.reAdd1mPct?.toFixed(0)}'inde 1 dk, %${ins.reAdd5mPct?.toFixed(0)}'inde 5 dk içinde geri ekliyor (${ins.exitSample} çıkış).` : ""}</>}
+                  open={open === "TT"}
+                  onOpen={(o) => setOpen(o ? "TT" : null)}
+                >
+                  <label className="field">
+                    Tutma süresi
+                    <select value={s.protection.strHoldSeconds} onChange={(e) => set("protection", { strHoldSeconds: Number(e.target.value) })}>{[30, 60, 120, 300].map((v) => <option key={v} value={v}>{v < 60 ? `${v} sn` : `${v / 60} dk`}</option>)}</select>
+                  </label>
+                  <label className="field">
+                    Fiyat düşerse hemen sat (%)
+                    <input type="number" min={0.5} max={50} step="0.5" value={s.protection.strSellOnDropPct} onChange={(e) => set("protection", { strSellOnDropPct: Number(e.target.value) })} />
+                  </label>
+                </SettingCard>
               </div>
             )}
 
             {step === 4 && (
               <div className="stack">
-                <div><h3>Label</h3><p className="muted">Listelerde ve kayıtlarda bu cüzdanın adı.</p></div>
-                {isNew && <label className="field">Leader wallet address<input type="text" className="mono" placeholder="ör. zbmg9d5x…" value={address} onChange={(e) => setAddress(e.target.value)} /><span className="hint">Sadece kopyalamaya başladıktan sonra açılan pozisyonlar kopyalanır.</span></label>}
-                <label className="field">Label<input type="text" maxLength={60} placeholder="ör. Disiplinli Karınca" value={label} onChange={(e) => setLabel(e.target.value)} /></label>
+                {isNew && (
+                  <label className="field">
+                    Lider cüzdan adresi
+                    <input type="text" className="mono" placeholder="ör. zbmg9d5x…" value={address} onChange={(e) => setAddress(e.target.value)} />
+                    <span className="hint">Sadece kopyalamaya başladıktan sonra açılan pozisyonlar kopyalanır.</span>
+                  </label>
+                )}
+                <label className="field">
+                  Etiket
+                  <input type="text" maxLength={60} placeholder="ör. Disiplinli Karınca" value={label} onChange={(e) => setLabel(e.target.value)} />
+                </label>
               </div>
             )}
 
-            {step === 5 && (
-              <div className="stack">
-                <div><h3>Management</h3><p className="muted">Bizim farkımız: kopyalanan pozisyonu kendi kurallarımızla yönetmek.</p></div>
-                {MODES.map((m) => (
-                  <label key={m.id} className="check">
-                    <input type="radio" checked={s.management.mode === m.id} onChange={() => set("management", { mode: m.id })} />
-                    <span>{MODE_TR[m.id]}<div className="hint">{m.hint}</div></span>
-                  </label>
-                ))}
-                {s.management.mode === "staged_flip" && (
-                  <label className="field">Flip threshold (%)<input type="number" min={1} max={90} step="0.5" value={s.management.flipThresholdPct} onChange={(e) => set("management", { flipThresholdPct: Number(e.target.value) })} /><span className="hint">Varsayılan %10. Bin step 100'de %10 ≈ 11 bin, bin step 20'de ≈ 53 bin.</span></label>
-                )}
-                {(s.management.mode === "staged_flip" || s.management.mode === "bottom_flip") && (
-                  <label className="field">Sell style<select value={s.management.sellStyle ?? "above_price"} onChange={(e) => set("management", { sellStyle: e.target.value as SellStyle })}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><span className="hint">{SELL_STYLES.find((x) => x.id === (s.management.sellStyle ?? "above_price"))?.hint}</span></label>
-                )}
-                {s.management.mode === "precision_hybrid" && (
-                  <label className="field">Reshape bins<input type="number" min={1} max={51} step={1} value={s.management.reshapeBins ?? 12} onChange={(e) => set("management", { reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} /><span className="hint">1–51, varsayılan 12. Küçük değer fiyatı daha sıkı takip eder ama daha çok işlem ücreti demek. Aralık 160 bin'den genişse reshape yapılmaz (tek işleme sığmaz).</span></label>
-                )}
-                <label className="field">Auto-compound (min)<input type="number" min={5} placeholder="kapalı" value={str(s.management.compoundMinutes)} onChange={(e) => set("management", { compoundMinutes: num(e.target.value) })} /><span className="hint">Bu aralıkla, fee'ler en az 0,02 SOL ettiğinde claim edilip pozisyona geri eklenir.</span></label>
-              </div>
-            )}
+            {step === 5 && <AutomationCards value={auto} onChange={setAuto} groups={["management"]} exclude={["AR"]} />}
           </div>
         </div>
 
         <div className="dialog-foot">
           {error && <span className="neg small">{error}</span>}
           <div className="spacer" />
-          {step > 0 && <button className="btn" onClick={() => setStep(step - 1)}>Back</button>}
-          {step < steps.length - 1 && <button className="btn" onClick={() => setStep(step + 1)}>Next</button>}
+          {step > 0 && <button className="btn" onClick={() => go(step - 1)}>Geri</button>}
+          {step < steps.length - 1 && <button className="btn" onClick={() => go(step + 1)}>İleri</button>}
           <button className="btn btn-primary" onClick={save} disabled={saving || (isNew && (!address.trim() || !label.trim()))}>
-            {saving ? "Kaydediliyor…" : isNew ? "Copy" : "Save"}
+            {saving ? "Kaydediliyor…" : isNew ? "Kopyala" : "Kaydet"}
           </button>
         </div>
       </div>
