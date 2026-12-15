@@ -260,7 +260,7 @@ Yedekler `~/binflip-data/backups` altında 14 gün tutulur. Ara sıra bilgisayar
 ## 11b. Panel ve Telegram özeti
 
 - Panel menüsü: Discover, Havuzlar, Smart LP, Portfolio, Copy LP, Ayarlar.
-- Smart LP listesi manager tarafından 30 dakikada bir yenilenir (ilk liste açılıştan ~1 dakika sonra). Sıklığı `.env`'de `SMART_LP_INTERVAL_MS` ile değiştirebilirsin (0 = kapalı).
+- Smart LP taraması varsayılan olarak kapalı (Smart LP ve Discover sayfaları panelden kaldırıldı). Açmak için `.env`'e `SMART_LP_INTERVAL_MS=1800000` yaz (0 ya da boş = kapalı).
 - Telegram: `/durum`, `/stop`, `/devam`, `/ac <havuz>` (ya da havuz adresini / Meteora linkini direkt gönder), `/iptal`, `/yardim`. Bildirim türlerini Ayarlar → Bildirimler'den kapatabilirsin.
 
 ## 12. Sunucuda yapılacak doğrulamalar (Claude ile)

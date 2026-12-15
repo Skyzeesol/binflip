@@ -136,9 +136,10 @@ await runService("manager", async ({ config, log }) => {
   };
   void loop();
 
-  // Smart LP index (market data for the Smart LP and Discover pages), every 30 min by default.
+  // Smart LP index (market data for the removed Smart LP / Discover pages). Off by default since the pages
+  // were removed (user, 15 Dec 2026): it spends RPC on getProgramAccounts. SMART_LP_INTERVAL_MS > 0 turns it on.
   const smart = new SmartLpIndexer(db, config.SOLANA_RPC_URL, log);
-  const smartMs = Number(process.env.SMART_LP_INTERVAL_MS ?? 30 * 60_000);
+  const smartMs = Number(process.env.SMART_LP_INTERVAL_MS ?? 0);
   const smartTimer = smartMs > 0 ? setInterval(() => void smart.run(), smartMs) : null;
   if (smartMs > 0) setTimeout(() => void smart.run(), 20_000);
 
