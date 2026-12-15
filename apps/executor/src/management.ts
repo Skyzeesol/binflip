@@ -1,5 +1,6 @@
 import { Queue, Worker, type Job } from "bullmq";
 import type { Redis } from "ioredis";
+import { PublicKey } from "@solana/web3.js";
 import { and, eq, sql } from "drizzle-orm";
 import {
   QUEUES,
@@ -34,6 +35,22 @@ import {
 import { positionActivity, schema, type Db } from "@binflip/db";
 import type { startSwapBack } from "./swapback.js";
 import { runFlip, type FlipProgress } from "./flipSteps.js";
+import { DEPOSIT_SLIPPAGE_PCT, StepError, sendRebuilding } from "./deposit.js";
+
+/** Auto-rebalance progress in txs.plan: remove (+close) → open the new range → deposit. */
+interface ArProgress {
+  stage: "planned" | "removed" | "opened";
+  signatures: string[];
+  direction?: "up" | "down";
+  width?: number;
+  shape?: "spot" | "curve" | "bid_ask";
+  /** What goes back in: lamports (up) or raw token (down). */
+  amount?: string;
+  oldPosition?: string;
+  newPosition?: string;
+  from?: number;
+  to?: number;
+}
 
 /**
  * Executes manager decisions on live positions. Every job re-reads the
@@ -105,6 +122,14 @@ export function startManagement(p: {
 
     let [existing] = await db.select().from(schema.txs).where(and(eq(schema.txs.userId, pos.userId), eq(schema.txs.idempotencyKey, key)));
     if (existing?.status === "confirmed") return { done: true };
+    if (!existing && j.kind === "rebalance") {
+      // An auto-rebalance of this position that never finished: resume THAT one (its money is mid-way).
+      const [open] = await db
+        .select()
+        .from(schema.txs)
+        .where(and(eq(schema.txs.positionId, pos.id), eq(schema.txs.kind, "rebalance"), sql`${schema.txs.status} in ('planned', 'submitted')`, sql`${schema.txs.plan}->>'stage' in ('removed', 'opened')`));
+      if (open) existing = open;
+    }
     if (!existing && j.kind === "flip") {
       // A flip of this position that never finished (other job id, e.g. a later tick at another bin):
       // finish THAT one first, from its recorded signatures, instead of starting a second remove.
@@ -117,10 +142,15 @@ export function startManagement(p: {
     const progress: FlipProgress = (existing?.plan as unknown as FlipProgress) ?? { stage: "planned", signatures: [] };
     // A flip with a recorded step resumes from the chain, not from a new decision.
     const resumingFlip = j.kind === "flip" && (progress.stage !== "planned" || !!progress.remove);
+    const arProgress = progress as unknown as ArProgress;
+    const resumingAr = j.kind === "rebalance" && (arProgress.stage === "removed" || arProgress.stage === "opened");
+    // The old account is already closed: nothing to read or decide, just finish the move.
+    if (resumingAr && existing) return autoRebalance(pos, existing, arProgress, null, 0, label);
 
     // Re-check on chain unless we are resuming a flip whose token is already out.
     const exits: ExitRules = pos.exitRulesSaved ? exitRulesOf(pos) : exitRulesOf(cs);
-    const own = pos.origin === "panel" || pos.origin === "telegram";
+    // Panel/Telegram opens and adopted own positions ("manual") carry their own settings (editable per position).
+    const own = !pos.leaderId && (pos.origin === "panel" || pos.origin === "telegram" || pos.origin === "manual");
     const flip = flipParamsFrom(own ? (pos.managementParams ?? cs?.managementParams) : cs?.managementParams);
     const activity = await positionActivity(db, pos.id);
     const read = await readLivePosition(builder, pos, activity.lastActionAt);
@@ -130,7 +160,7 @@ export function startManagement(p: {
     const state = { ...read.state, now, exit: advanceExitState(exitStateFrom(pos.exitState), { pnlBps: pnlBps(read.state).pnlBps, activeId, upperBinId: read.state.upperBinId, now }, exits) };
     // Unknown PnL basis (an old withdrawal was never measured) → no TP/SL; decide() itself refuses empty reads.
     const decideNow = () => decide(state, own ? pos.managementMode : (cs?.managementMode ?? pos.managementMode), pnlKnown ? exits : NO_EXITS, flip);
-    const d = resumingFlip ? null : decideNow();
+    const d = resumingFlip || resumingAr ? null : decideNow();
     if (j.kind === "compound") {
       // Exits and flips win over compounding; and fees must still be worth it.
       const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: own ? pos.compoundMinutes : (cs?.compoundIntervalMinutes ?? null), minLamports: BigInt(config.COMPOUND_MIN_LAMPORTS), widthBins: state.upperBinId - state.lowerBinId + 1, priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS });
@@ -146,7 +176,7 @@ export function startManagement(p: {
       ? [existing]
       : await db
           .insert(schema.txs)
-          .values({ userId: pos.userId, positionId: pos.id, idempotencyKey: key, kind: j.kind as "close" | "flip" | "reshape", status: "planned", reason: j.reason, dryRun: false, plan: progress as never })
+          .values({ userId: pos.userId, positionId: pos.id, idempotencyKey: key, kind: j.kind as "close" | "flip" | "reshape" | "rebalance", status: "planned", reason: j.reason, dryRun: false, plan: progress as never })
           .onConflictDoNothing()
           .returning();
     if (!t) return { skipped: "race" };
@@ -210,6 +240,13 @@ export function startManagement(p: {
       await db.update(schema.positions).set({ lastFlipBinId: activeId, lowerBinId: chain.lower, upperBinId: chain.upper }).where(eq(schema.positions.id, pos.id));
       await notify(pos.userId, `[CANLI] ${label}: Precision Hybrid reshape yapıldı (fiyat ${d && d.do === "reshape" ? d.movedBins : "?"} bin kaydı), likidite yeni fiyatın etrafında %50 spot + %50 bid-ask.`);
       return { reshaped: true };
+    }
+
+    // ── Auto-rebalance (HawkFi swapless AR): everything out and closed, same width reopened on the other side of
+    //    the CURRENT price, same SOL (up) or token (down), no swap. Each stage is saved before the next one. ──
+    if (j.kind === "rebalance") {
+      if (!d || d.do !== "rebalance") return { skipped: "stale" };
+      return autoRebalance(pos, t, arProgress, d, state.bins.reduce((sum, b) => sum + b.y, 0), label);
     }
 
     // ── flip: remove the token bins, then add exactly what came out above the price (see flipSteps.ts) ──
@@ -287,6 +324,110 @@ export function startManagement(p: {
         : `[CANLI] ${label}: ${j.reason.replace("_", " ")} yapıldı (${progress.signatures.length} işlem); token fiyatın üstüne kondu.`,
     );
     return { flipped: true };
+  }
+
+  /** Auto-rebalance (see ArProgress). `d` is null when resuming a stopped one. */
+  async function autoRebalance(
+    pos: typeof schema.positions.$inferSelect,
+    t: typeof schema.txs.$inferSelect,
+    ar: ArProgress,
+    d: { direction: "up" | "down"; from: number; to: number; shape: "spot" | "curve" | "bid_ask" } | null,
+    heldY: number,
+    label: string,
+  ) {
+    const save = (v: Partial<typeof schema.txs.$inferInsert>) => db.update(schema.txs).set(v).where(eq(schema.txs.id, t.id));
+    const info = await builder.poolInfo(pos.pool);
+    const tokenMint = info.mintY === WSOL_MINT ? info.mintX : info.mintY;
+    const saveAr = (status?: "submitted" | "confirmed" | "failed", reason?: string) =>
+      save({ plan: ar as never, ...(status ? { status } : {}), ...(reason ? { reason } : {}), ...(ar.signatures.length ? { signature: ar.signatures[ar.signatures.length - 1] } : {}) });
+    const sendSteps = async (built: BuiltTxs) => {
+      for (const [i, tx] of built.txs.entries()) {
+        try {
+          await sender.send(tx, built.extraSigners.get(i) ?? [], opts(async (sig) => {
+            ar.signatures.push(sig);
+            await saveAr("submitted");
+          }));
+        } catch (err) {
+          throw new StepError(i, err);
+        }
+      }
+      return null;
+    };
+    if (ar.stage === "planned") {
+      if (ar.signatures?.length) {
+        // Stopped in the middle of the withdrawal: what landed is not known here. Never send again blindly.
+        await saveAr("failed", "partial_needs_review");
+        await notify(pos.userId, `⚠️ ${label}: Auto-rebalance çekim aşamasında yarıda kaldı. Yeni işlem gönderilmedi; pozisyonu kontrol edin. İmzalar: ${ar.signatures.join(", ")}`);
+        return { review: true };
+      }
+      if (!d) return { skipped: "stale" };
+      ar.signatures = [];
+      ar.direction = d.direction;
+      ar.width = d.to - d.from + 1;
+      ar.shape = d.shape;
+      ar.oldPosition = pos.ourPosition!;
+      const before = await builder.tokenBalance(tokenMint);
+      await saveAr();
+      await sendSteps(await builder.remove({ pool: pos.pool, position: pos.ourPosition!, bps: 10_000, close: true }));
+      const tokenIn = (await builder.tokenBalance(tokenMint)) - before;
+      if (d.direction === "up") {
+        // SOL back in = what the bins held, minus a hair (never more than came out). Token fees claimed with the
+        // close are sold like any leftover.
+        ar.amount = String(BigInt(Math.floor(heldY * 0.995)));
+        if (tokenIn > 0n) await p.swapback.enqueue({ userId: pos.userId, key: `${t.id}_fees`, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool: pos.pool, amount: tokenIn.toString(), label });
+      } else {
+        ar.amount = String(tokenIn > 0n ? tokenIn : 0n);
+      }
+      ar.stage = "removed";
+      await saveAr();
+      // Keep reading the old account's history in the chain ledger after the address changes.
+      await db
+        .update(schema.positions)
+        .set({ ledger: sql`jsonb_set(coalesce(${schema.positions.ledger}, '{"in":0,"out":0,"fee":0,"sigs":{},"at":0}'::jsonb), ${`{sigs,${pos.ourPosition}}`}::text[], coalesce(${schema.positions.ledger}->'sigs'->${pos.ourPosition}, 'null'::jsonb))` })
+        .where(eq(schema.positions.id, pos.id));
+    }
+    const px = (await builder.poolInfo(pos.pool)).activeBinId;
+    const width = ar.width ?? 69;
+    if (ar.stage === "removed") {
+      // Range from the price NOW (it may have moved since the decision).
+      ar.from = ar.direction === "up" ? px - width : px + 1;
+      ar.to = ar.direction === "up" ? px - 1 : px + width;
+      const built = await builder.open({ pool: pos.pool, lowerBinId: ar.from, upperBinId: ar.to, amountSol: 0n, strategy: null, slippagePct: DEPOSIT_SLIPPAGE_PCT });
+      ar.newPosition = built.position!;
+      await saveAr(); // the new address is known before anything is sent
+      const exists = await builder.connection.getAccountInfo(new PublicKey(ar.newPosition), "confirmed").catch(() => null);
+      if (!exists) await sendSteps(built);
+      ar.stage = "opened";
+      await saveAr();
+      await db
+        .update(schema.positions)
+        .set({ ourPosition: ar.newPosition, lowerBinId: ar.from, upperBinId: ar.to, entryActiveBinId: px, lastFlipBinId: null, exitState: null })
+        .where(eq(schema.positions.id, pos.id));
+    }
+    // stage "opened": deposit (skipped if the new position already holds liquidity, i.e. it landed before a restart).
+    const newPos = ar.newPosition!;
+    const chainNow = await builder.positionBins(pos.pool, newPos).catch(() => null);
+    const funded = !!chainNow?.bins.some((b) => b.x > 0 || b.y > 0);
+    const amount = BigInt(ar.amount ?? "0");
+    let leftover = 0n;
+    if (!funded && amount > 0n) {
+      const retryLog = (attempt: number) => log.info({ position: pos.id, attempt }, "auto-rebalance deposit: price moved, rebuilding");
+      if (ar.direction === "up") {
+        await sendRebuilding(() => builder.add({ pool: pos.pool, position: newPos, lowerBinId: ar.from!, upperBinId: ar.to!, amountSol: amount, strategy: ar.shape ?? "bid_ask", slippagePct: DEPOSIT_SLIPPAGE_PCT }), sendSteps, retryLog);
+      } else {
+        const live = (await builder.poolInfo(pos.pool)).activeBinId;
+        const from = Math.max(ar.from!, live + 1);
+        if (from > ar.to!) leftover = amount; // the price ran through the whole new range: sell instead
+        else await sendRebuilding(() => builder.addToken({ pool: pos.pool, position: newPos, fromBinId: from, toBinId: ar.to!, amount, strategy: ar.shape ?? "bid_ask", slippagePct: DEPOSIT_SLIPPAGE_PCT }), sendSteps, retryLog);
+      }
+    }
+    if (leftover > 0n) await p.swapback.enqueue({ userId: pos.userId, key: `${t.id}_left`, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool: pos.pool, amount: leftover.toString(), label });
+    await saveAr("confirmed");
+    const chain = await builder.positionBins(pos.pool, newPos).catch(() => null);
+    if (chain) await db.update(schema.positions).set({ lowerBinId: chain.lower, upperBinId: chain.upper }).where(eq(schema.positions.id, pos.id));
+    const what = ar.direction === "up" ? `${(Number(amount) / 1e9).toFixed(4)} SOL fiyatın altına` : "token fiyatın üstüne";
+    await notify(pos.userId, `[CANLI] ${label}: Auto-rebalance ${ar.direction === "up" ? "yukarı" : "aşağı"} yapıldı (${ar.signatures.length} işlem); aralık ${ar.from}..${ar.to} bin'lerine taşındı, ${what} kondu (${ar.shape}, swap yok).${leftover > 0n ? " Fiyat yeni aralığı da geçtiği için token SOL'e çevrilmek üzere kuyrukta." : ""}`);
+    return { rebalanced: true };
   }
 
   /** LP Agent: an empty copy whose funding never came is closed after ~1 minute; the rent comes back. */

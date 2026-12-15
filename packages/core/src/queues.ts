@@ -53,7 +53,7 @@ export const SWAPBACK_MAX_ATTEMPTS = 1000;
 /** manager → executor: act on a management decision. The executor re-checks it on chain first. */
 export interface ManagementJob {
   positionId: string;
-  kind: "close" | "flip" | "compound" | "close_empty" | "decrease" | "claim" | "reshape";
+  kind: "close" | "flip" | "compound" | "close_empty" | "decrease" | "claim" | "reshape" | "rebalance";
   reason: string;
   /** Requested from the panel: run it as asked, without re-deciding (only state checks). */
   manual?: boolean;

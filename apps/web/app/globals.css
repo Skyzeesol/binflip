@@ -608,3 +608,29 @@ sub.zeros { font-size: 0.7em; vertical-align: -0.25em; }
   .table-cards td.cell-end { align-self: end; justify-self: end; }
   .table-cards tr.cw-group td { padding: 10px 14px; }
 }
+
+/* Automation cards (Configure): one card per rule, on/off mark, code, name, summary, "+" opens settings. */
+.ac-list { display: flex; flex-direction: column; gap: 8px; }
+.ac-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.ac-card.open { border-color: var(--border-strong); }
+.ac-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ac-state { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid transparent; display: grid; place-items: center; font-size: 13px; font-weight: 700; cursor: pointer; }
+.ac-state.on { background: var(--pos-soft); color: var(--pos); border-color: color-mix(in srgb, var(--pos) 45%, transparent); }
+.ac-state.off { background: var(--neg-soft); color: var(--neg); border-color: color-mix(in srgb, var(--neg) 45%, transparent); }
+.ac-state:disabled { cursor: not-allowed; opacity: 0.6; }
+.ac-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: 0; padding: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ac-code { flex: none; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; min-width: 30px; text-align: center; }
+.ac-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac-sum { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 8px; }
+.ac-plus { flex: none; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 18px; line-height: 1; cursor: pointer; }
+.ac-plus:hover { border-color: var(--border-strong); }
+.ac-desc { margin: 6px 0 0 36px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+.ac-body { margin: 10px 0 2px 36px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.ac-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; align-items: start; }
+.ac-fields:disabled { opacity: 0.55; }
+.ac-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+.ac-foot .btn-primary { flex: 1; max-width: 320px; }
+@media (max-width: 600px) {
+  .ac-desc, .ac-body { margin-left: 0; }
+  .ac-sum { max-width: 45%; font-size: 12px; }
+}

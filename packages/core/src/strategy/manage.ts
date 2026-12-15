@@ -80,6 +80,37 @@ export interface FlipParams {
   minFlipLamports: number;
   /** Where a down flip's token goes back in (see `askPlacement`). Default above_price (0 spread, as before). */
   sellStyle: SellStyle;
+  /** Auto-rebalance (HawkFi swapless AR): move the whole range after the price. Default off. */
+  ar: ArParams;
+}
+
+/**
+ * HawkFi "Swapless Auto-rebalance" (Up only / Down only / Up or Down). When the price leaves the range,
+ * the whole range moves to where the price is, same width, without swapping:
+ * - up: price above the range → everything is SOL → it goes right below the new price.
+ * - down: price below the range → everything is token → it goes right above the new price.
+ * `bufferBins`: how far outside the range the price must be first. `cooldownMinutes`: wait after the
+ * position's last action (HawkFi "AR Cooldown", 0 min – 24 h). Shape: the liquidity shape after the move.
+ */
+export type ArMode = "off" | "up" | "down" | "both";
+export interface ArParams {
+  mode: ArMode;
+  bufferBins: number;
+  cooldownMinutes: number;
+  shape: Shape;
+}
+export const DEFAULT_AR: ArParams = { mode: "off", bufferBins: 0, cooldownMinutes: 0, shape: "bid_ask" };
+
+export function arParamsFrom(p: Record<string, unknown> | null | undefined): ArParams {
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const mode = p?.arMode;
+  const shape = p?.arShape;
+  return {
+    mode: mode === "up" || mode === "down" || mode === "both" ? mode : "off",
+    bufferBins: Math.min(100, Math.max(0, Math.round(n(p?.arBufferBins) ?? 0))),
+    cooldownMinutes: Math.min(1440, Math.max(0, n(p?.arCooldownMinutes) ?? 0)),
+    shape: shape === "spot" || shape === "curve" || shape === "bid_ask" ? shape : DEFAULT_AR.shape,
+  };
 }
 
 /**
@@ -103,6 +134,7 @@ export const DEFAULT_FLIP: FlipParams = {
   reshapeBins: DEFAULT_RESHAPE_BINS,
   minFlipLamports: DEFAULT_MIN_FLIP_LAMPORTS,
   sellStyle: "above_price",
+  ar: DEFAULT_AR,
 };
 
 /** Read flip params from copy_settings.management_params, falling back to defaults. */
@@ -116,6 +148,7 @@ export function flipParamsFrom(p: Record<string, unknown> | null | undefined): F
     reshapeBins: reshapeBinsFrom(p),
     minFlipLamports: Math.max(0, n(p?.minFlipLamports) ?? DEFAULT_MIN_FLIP_LAMPORTS),
     sellStyle: SELL_STYLES.includes(p?.sellStyle as SellStyle) ? (p!.sellStyle as SellStyle) : DEFAULT_FLIP.sellStyle,
+    ar: arParamsFrom(p),
   };
 }
 
@@ -138,6 +171,8 @@ export interface ManagedPosition {
   exit?: ExitState;
   /** Clock for the out-of-range timer (ms). Defaults to Date.now(). */
   now?: number;
+  /** Last confirmed action on the position (ms), for the auto-rebalance cooldown. */
+  lastActionAt?: number | null;
 }
 
 export type CloseReason = "take_profit" | "stop_loss" | "stop_loss_bounce" | "hard_stop" | "trailing_stop" | "out_of_range_above";
@@ -147,6 +182,8 @@ export type Decision =
   /** Precision Hybrid: redistribute as 50% spot + 50% bid-ask around `activeId` (range unchanged). */
   | { do: "reshape"; activeId: number; movedBins: number; pnlBps: number; valueY: number }
   | { do: "close"; reason: CloseReason; pnlBps: number; valueY: number }
+  /** Auto-rebalance: everything out, same width back in on the other side of the CURRENT price (no swap). */
+  | { do: "rebalance"; direction: "up" | "down"; from: number; to: number; shape: Shape; pnlBps: number; valueY: number }
   | {
       do: "flip";
       /**
@@ -266,6 +303,9 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
     if (tokenBins.length && totalX(s.bins) > 0 && tokenValue(tokenBins, s) >= flip.minFlipLamports) return flipDecision("bottom", s, tokenBins, flip, s.lastFlipActiveId ?? s.entryActiveId, pnl, valueY);
   }
 
+  const ar = arDecision(s, flip.ar);
+  if (ar) return { ...ar, pnlBps: pnl, valueY };
+
   if (mode === "precision_hybrid") {
     const ref = s.lastFlipActiveId ?? s.entryActiveId;
     if (shouldReshape(s.activeId, ref, s.lowerBinId, s.upperBinId, flip.reshapeBins)) {
@@ -274,6 +314,26 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
   }
 
   return { do: "hold", pnlBps: pnl, valueY };
+}
+
+/** Auto-rebalance (see ArParams): where the range goes, or null. Works with every management mode. */
+export function arDecision(s: ManagedPosition, ar: ArParams): { do: "rebalance"; direction: "up" | "down"; from: number; to: number; shape: Shape } | null {
+  if (ar.mode === "off") return null;
+  if (ar.cooldownMinutes > 0 && s.lastActionAt != null && (s.now ?? Date.now()) - s.lastActionAt < ar.cooldownMinutes * 60_000) return null;
+  // Same width (at most MAX_ASK_BINS: wider moves cost many transactions and much rent).
+  const width = Math.min(MAX_ASK_BINS, s.upperBinId - s.lowerBinId + 1);
+  const funded = s.bins.filter((b) => b.x > 0 || b.y > 0);
+  if (!funded.length || width < 1) return null;
+  if ((ar.mode === "up" || ar.mode === "both") && s.activeId > s.upperBinId + ar.bufferBins) {
+    // Above the range every bin is SOL; a token bin left means the read is odd: wait.
+    if (funded.some((b) => b.x > 0)) return null;
+    return { do: "rebalance", direction: "up", from: s.activeId - width, to: s.activeId - 1, shape: ar.shape };
+  }
+  if ((ar.mode === "down" || ar.mode === "both") && s.activeId < s.lowerBinId - ar.bufferBins) {
+    if (funded.some((b) => b.y > 0)) return null;
+    return { do: "rebalance", direction: "down", from: s.activeId + 1, to: s.activeId + width, shape: ar.shape };
+  }
+  return null;
 }
 
 /** Token in these bins valued at the current price (lamports): what a down flip would move. */

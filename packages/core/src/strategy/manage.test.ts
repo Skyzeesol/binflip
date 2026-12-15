@@ -203,3 +203,36 @@ describe("precision hybrid decisions", () => {
     expect(d.do).toBe("close");
   });
 });
+
+describe("auto-rebalance (swapless AR)", () => {
+  const ar = (extra: Record<string, unknown> = {}) => flipParamsFrom({ arMode: "up", ...extra });
+
+  it("is off by default", () => {
+    expect(decide(move(fresh(), 5), "mirror", NO_EXITS).do).toBe("hold");
+  });
+
+  it("up: price above the range moves the SOL right below the new price, same width", () => {
+    const s = move(fresh(), 5);
+    const d = decide(s, "staged_flip", NO_EXITS, ar());
+    expect(d).toMatchObject({ do: "rebalance", direction: "up", from: 5 - 69, to: 4, shape: "bid_ask" });
+  });
+
+  it("respects the buffer and the cooldown", () => {
+    expect(decide(move(fresh(), 3), "mirror", NO_EXITS, ar({ arBufferBins: 3 })).do).toBe("hold");
+    expect(decide(move(fresh(), 4), "mirror", NO_EXITS, ar({ arBufferBins: 3 })).do).toBe("rebalance");
+    const s = { ...move(fresh(), 5), now: 10 * 60_000, lastActionAt: 5 * 60_000 };
+    expect(decide(s, "mirror", NO_EXITS, ar({ arCooldownMinutes: 10 })).do).toBe("hold");
+    expect(decide({ ...s, now: 16 * 60_000 }, "mirror", NO_EXITS, ar({ arCooldownMinutes: 10 })).do).toBe("rebalance");
+  });
+
+  it("down: price below the range moves the token right above the new price", () => {
+    const s = move(fresh(), -80);
+    expect(decide(s, "mirror", NO_EXITS, ar()).do).toBe("hold"); // up only
+    expect(decide(s, "mirror", NO_EXITS, ar({ arMode: "both" }))).toMatchObject({ do: "rebalance", direction: "down", from: -79, to: -80 + 69 });
+  });
+
+  it("exits still win over a move", () => {
+    const s = { ...move(fresh(), 5), depositedY: SOL * 0.5 };
+    expect(decide(s, "mirror", { ...NO_EXITS, takeProfitBps: 1000 }, ar()).do).toBe("close");
+  });
+});

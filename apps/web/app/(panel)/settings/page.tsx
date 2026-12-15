@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { PageSkeleton } from "@/components/ui";
+import { AutomationCards, type AutoConfig } from "@/components/AutomationCards";
 import { api, patch, post, put } from "@/lib/api";
-import { MODE_TR, SELL_STYLES, short, type SellStyle } from "@/lib/format";
+import { short, type SellStyle } from "@/lib/format";
 import { setSounds, soundsOn } from "@/lib/sound";
 import type { Account, ManagementMode, Me, Prefs, Risk } from "@/lib/types";
 
@@ -13,6 +14,10 @@ interface Manual {
   flipThresholdPct: number;
   sellStyle?: SellStyle;
   reshapeBins: number;
+  arMode?: AutoConfig["arMode"];
+  arBufferBins?: number;
+  arCooldownMinutes?: number;
+  arShape?: AutoConfig["arShape"];
   takeProfitPct: number | null;
   stopLossPct: number | null;
   trailingStopPct: number | null;
@@ -167,21 +172,30 @@ export default function SettingsPage() {
 
           <section className="card card-pad stack">
             <h3 style={{ margin: 0 }}>Manage Manual Position</h3>
-            <p className="muted small" style={{ margin: 0 }}>Bot cüzdanını Phantom'a ekleyip kendin açtığın pozisyonlar ~5 dakikada bir bulunur ve bu kurallarla yönetilir. PnL, yönetime alındığı andaki değerden ölçülür.</p>
+            <p className="muted small" style={{ margin: 0 }}>Bot cüzdanını Phantom'a ekleyip Meteora'da kendin açtığın pozisyonlar ~2-4 dakika içinde bulunur ve bu kurallarla yönetilir. PnL, yönetime alındığı andaki değerden ölçülür.</p>
             <label className="check"><input type="checkbox" checked={manual.enabled} onChange={(e) => m("enabled", e.target.checked)} /><span>Kendi pozisyonlarımı yönet</span></label>
-            <div className="row">
-              <label className="field">Management mode<select value={manual.mode} onChange={(e) => m("mode", e.target.value)}>{(["mirror", "staged_flip", "bottom_flip", "precision_hybrid"] as const).map((x) => <option key={x} value={x}>{MODE_TR[x]}</option>)}</select></label>
-              <label className="field">Flip threshold (%)<input type="number" min={1} max={90} step="0.5" value={manual.flipThresholdPct} onChange={(e) => m("flipThresholdPct", Number(e.target.value))} /></label>
-              {(manual.mode === "staged_flip" || manual.mode === "bottom_flip") && <label className="field">Sell style<select value={manual.sellStyle ?? "above_price"} onChange={(e) => m("sellStyle", e.target.value)}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><span className="hint">{SELL_STYLES.find((x) => x.id === (manual.sellStyle ?? "above_price"))?.hint}</span></label>}
-              {manual.mode === "precision_hybrid" && <label className="field">Reshape bins<input type="number" min={1} max={51} value={manual.reshapeBins ?? 12} onChange={(e) => m("reshapeBins", Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))))} /></label>}
-              <label className="field">Take profit (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.takeProfitPct)} onChange={(e) => m("takeProfitPct", num(e.target.value))} /><span className="hint">0 ya da boş = kapalı.</span></label>
-              <label className="field">Stop loss (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.stopLossPct)} onChange={(e) => m("stopLossPct", num(e.target.value))} /></label>
-              <label className="field">Trailing stop (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.trailingStopPct)} onChange={(e) => m("trailingStopPct", num(e.target.value))} /></label>
-              <label className="field">Stop after bounce (puan)<input type="number" min={0} placeholder="kapalı" value={str(manual.slBouncePct ?? null)} onChange={(e) => m("slBouncePct", num(e.target.value))} /><span className="hint">SL'de hemen satma; dipten bu kadar toparlanınca kapat.</span></label>
-              <label className="field">Hard stop (%)<input type="number" min={0} placeholder="kapalı" value={str(manual.hardStopPct ?? null)} onChange={(e) => m("hardStopPct", num(e.target.value))} /><span className="hint">Beklemeden kapanış; SL'den derin.</span></label>
-              <label className="field">Out of range above (dk)<input type="number" min={0} placeholder="kapalı" value={str(manual.oorAboveMinutes ?? null)} onChange={(e) => m("oorAboveMinutes", num(e.target.value))} /></label>
-              <label className="field">Auto-compound (min)<input type="number" min={5} placeholder="kapalı" value={str(manual.compoundMinutes)} onChange={(e) => m("compoundMinutes", num(e.target.value))} /></label>
-            </div>
+            <AutomationCards
+              disabled={!manual.enabled}
+              value={{
+                mode: manual.mode,
+                flipThresholdPct: manual.flipThresholdPct,
+                sellStyle: manual.sellStyle ?? "above_price",
+                reshapeBins: manual.reshapeBins ?? 12,
+                compoundMinutes: manual.compoundMinutes,
+                arMode: manual.arMode ?? "off",
+                arBufferBins: manual.arBufferBins ?? 0,
+                arCooldownMinutes: manual.arCooldownMinutes ?? 0,
+                arShape: manual.arShape ?? "bid_ask",
+                takeProfitPct: manual.takeProfitPct,
+                stopLossPct: manual.stopLossPct,
+                trailingStopPct: manual.trailingStopPct,
+                slBouncePct: manual.slBouncePct ?? null,
+                hardStopPct: manual.hardStopPct ?? null,
+                oorAboveMinutes: manual.oorAboveMinutes ?? null,
+              }}
+              onChange={(v) => setManual({ ...manual, ...v })}
+            />
+            <div className="hint">Ayarlar pozisyon yönetime alınırken ona kopyalanır; sonra her pozisyonu Portfolio'da TP/SL rozetinden (Configure) ayrı ayrı değiştirebilirsin.</div>
             <div><button className="btn btn-primary" onClick={saveManual}>Save</button></div>
           </section>
 

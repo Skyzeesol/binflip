@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
-import { NOTIFICATION_KINDS, QUEUES, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
+import { NOTIFICATION_KINDS, QUEUES, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary, rowLedger } from "./portfolioMath.js";
 import { MeteoraData, closedPool, num } from "./meteora.js";
@@ -81,6 +81,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       bins: { lower: p.lowerBinId, upper: p.upperBinId, active: p.activeBinId, binStep: p.binStep },
       exits: { takeProfitPct: p.takeProfitBps === null ? null : p.takeProfitBps / 100, stopLossPct: p.stopLossBps === null ? null : p.stopLossBps / 100, trailingPct: p.trailingStopBps === null ? null : p.trailingStopBps / 100, slBouncePct: p.slBounceBps === null ? null : p.slBounceBps / 100, hardStopPct: p.hardStopBps === null ? null : p.hardStopBps / 100, oorAboveMinutes: p.oorAboveMinutes, slArmedLowPct: armedLowPct(p.exitState), oorAboveSince: oorSince(p.exitState) },
       autoReopen: autoReopenView(p.autoReopen),
+      config: configView(p),
       flips: (p.simState as { flips?: number } | null)?.flips ?? null,
       openedAt: p.openedAt ?? p.createdAt,
       closedAt: p.closedAt,
@@ -330,6 +331,44 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     return { ok: true };
   });
 
+  /**
+   * Per-position automation (the "Configure" cards): management mode, flip/reshape, auto-compound, auto-rebalance.
+   * Only positions that are not copies (panel, Telegram, adopted own positions); copies follow their leader's
+   * settings. Unknown managementParams keys are kept.
+   */
+  const Config = z.object({
+    mode: z.enum(["mirror", "staged_flip", "bottom_flip", "precision_hybrid"]),
+    flipThresholdPct: z.number().min(1).max(90),
+    sellStyle: z.enum(["above_price", "ladder", "stack_to_entry", "stretch_past_entry"]),
+    reshapeBins: z.number().int().min(1).max(51),
+    compoundMinutes: z.number().int().min(5).max(10_080).nullable(),
+    arMode: z.enum(["off", "up", "down", "both"]),
+    arBufferBins: z.number().int().min(0).max(100),
+    arCooldownMinutes: z.number().min(0).max(1440),
+    arShape: z.enum(["spot", "curve", "bid_ask"]),
+  });
+  app.put("/v1/portfolio/positions/:id/config", async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const c = Config.parse(req.body);
+    const [pos] = await db.select().from(schema.positions).where(and(eq(schema.positions.id, id), eq(schema.positions.userId, req.userId!)));
+    if (!pos) return reply.code(404).send({ error: "pozisyon bulunamadı" });
+    if (pos.leaderId) return reply.code(400).send({ error: "kopya pozisyonlar kopyalanan cüzdanın ayarlarını kullanır (Copy LP → Edit)" });
+    if (pos.protocol !== "dlmm") return reply.code(400).send({ error: "yönetim ayarları sadece DLMM pozisyonlarında" });
+    await db
+      .update(schema.positions)
+      .set({
+        managementMode: c.mode,
+        managementParams: { ...((pos.managementParams as Record<string, unknown> | null) ?? {}), ...configParams(c) },
+        compoundMinutes: c.compoundMinutes,
+        // "hold" would ignore the interval; "sell" keeps selling fees at that interval.
+        feeMode: pos.feeMode === "sell" ? "sell" : c.compoundMinutes ? "compound" : "hold",
+        // An adopted position that followed Settings → Manage Manual Position now has its own rules.
+        origin: pos.origin ?? "manual",
+      })
+      .where(eq(schema.positions.id, id));
+    return { ok: true };
+  });
+
   // ── Preferences (Settings → Genel / Bildirimler) ───────────────────────
   const Prefs = z.object({
     notify: z.record(z.string(), z.boolean()).optional(),
@@ -459,4 +498,34 @@ function oorSince(v: unknown): string | null {
 function autoReopenView(v: unknown): { left: number; sizing: string } | null {
   const a = v as { left?: unknown; sizing?: unknown } | null;
   return a && typeof a.left === "number" ? { left: a.left, sizing: a.sizing === "dynamic" ? "dynamic" : "fixed" } : null;
+}
+
+/** UI units → management_params keys (flip, reshape, sell style, auto-rebalance). */
+export function configParams(c: { flipThresholdPct: number; sellStyle: string; reshapeBins: number; arMode: string; arBufferBins: number; arCooldownMinutes: number; arShape: string }) {
+  return {
+    flipThresholdBps: Math.round(c.flipThresholdPct * 100),
+    sellStyle: c.sellStyle,
+    reshapeBins: c.reshapeBins,
+    arMode: c.arMode,
+    arBufferBins: c.arBufferBins,
+    arCooldownMinutes: c.arCooldownMinutes,
+    arShape: c.arShape,
+  };
+}
+
+/** management_params → UI units (same shape as the PUT body). */
+export function configView(p: { managementMode: string; managementParams: unknown; compoundMinutes: number | null; feeMode: string | null; leaderId: string | null; protocol: string }) {
+  const f = flipParamsFrom(p.managementParams as Record<string, unknown> | null);
+  return {
+    editable: !p.leaderId && p.protocol === "dlmm",
+    mode: p.managementMode,
+    flipThresholdPct: f.thresholdBps / 100,
+    sellStyle: f.sellStyle,
+    reshapeBins: f.reshapeBins,
+    compoundMinutes: p.feeMode === "hold" ? null : p.compoundMinutes,
+    arMode: f.ar.mode,
+    arBufferBins: f.ar.bufferBins,
+    arCooldownMinutes: f.ar.cooldownMinutes,
+    arShape: f.ar.shape,
+  };
 }

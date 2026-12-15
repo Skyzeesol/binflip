@@ -208,7 +208,8 @@ async function manageAll(
     if (!pos.leaderId && pos.origin !== "panel" && pos.origin !== "telegram" && m && !m.enabled) continue;
     const cs = copySet ?? (m ? { ...m } : null);
     // Positions we opened on request carry their own rules; copies follow the leader's settings.
-    const own = pos.origin === "panel" || pos.origin === "telegram";
+    // Panel/Telegram opens and adopted own positions ("manual") carry their own settings (editable per position).
+    const own = !pos.leaderId && (pos.origin === "panel" || pos.origin === "telegram" || pos.origin === "manual");
     const mode = own ? pos.managementMode : (cs?.managementMode ?? pos.managementMode);
     // LP Agent: TP/SL saved on the copy at open win over today's settings.
     const exits = pos.exitRulesSaved ? exitRulesOf(pos) : exitRulesOf(cs);
@@ -256,6 +257,15 @@ async function manageAll(
       sim = { ...sim, bins: hybridBins(sim.lowerBinId, sim.upperBinId, info.activeBinId, { x: totalX(sim.bins), y: totalY(sim.bins) }, info.binStep), lastFlipActiveId: info.activeBinId };
       await record(db, pos, `reshape_${pos.id}_${info.activeBinId}`, "reshape", d);
       await notify(pos.userId, `[DENEME] ${label}: Precision Hybrid reshape ${pos.pool.slice(0, 6)}… → fiyat ${d.movedBins} bin kaydı; likidite aynı aralıkta yeni fiyatın etrafına %50 spot + %50 bid-ask olarak yeniden dağıtılırdı.`);
+    }
+
+    if (d.do === "rebalance" && !tripped.has(pos.userId)) {
+      // Auto-rebalance: everything moves, same width, to the other side of the new price (no swap).
+      const side = d.direction === "up" ? "y" : "x";
+      const amount = side === "y" ? totalY(sim.bins) : totalX(sim.bins);
+      sim = { ...sim, bins: distribute(amount, d.from, d.to, d.shape, side, info.activeBinId), lowerBinId: d.from, upperBinId: d.to, entryActiveId: info.activeBinId, lastFlipActiveId: null };
+      await record(db, pos, `rebalance_${pos.id}_${info.activeBinId}`, "rebalance", d);
+      await notify(pos.userId, `[DENEME] ${label}: Auto-rebalance ${d.direction === "up" ? "yukarı" : "aşağı"} ${pos.pool.slice(0, 6)}… → aralık ${d.from}..${d.to} bin'lerine taşınırdı (${d.direction === "up" ? "SOL fiyatın altına" : "token fiyatın üstüne"}, ${d.shape}, swap yok).`);
     }
 
     if (d.do === "close") {
@@ -317,7 +327,7 @@ function initSim(pos: typeof schema.positions.$inferSelect, info: PoolInfo): Sim
   };
 }
 
-async function record(db: Db, pos: typeof schema.positions.$inferSelect, key: string, kind: "flip" | "close" | "reshape", d: Decision) {
+async function record(db: Db, pos: typeof schema.positions.$inferSelect, key: string, kind: "flip" | "close" | "reshape" | "rebalance", d: Decision) {
   await db
     .insert(schema.txs)
     .values({
@@ -327,7 +337,7 @@ async function record(db: Db, pos: typeof schema.positions.$inferSelect, key: st
       kind,
       status: "planned",
       dryRun: pos.dryRun,
-      reason: d.do === "close" ? d.reason : d.do === "flip" ? `${d.kind}_flip` : d.do === "reshape" ? "rl_reshape" : null,
+      reason: d.do === "close" ? d.reason : d.do === "flip" ? `${d.kind}_flip` : d.do === "reshape" ? "rl_reshape" : d.do === "rebalance" ? `auto_rebalance_${d.direction}` : null,
       plan: JSON.parse(JSON.stringify(d)),
     })
     .onConflictDoNothing();
@@ -359,6 +369,19 @@ async function manageLive(
   fundProtectionTripped = false,
 ) {
   if (!pos.ourPosition) return;
+  // An auto-rebalance that stopped half-way (old range closed, new one not funded yet): finish it.
+  const [unfinished] = await db
+    .select({ id: schema.txs.id, updatedAt: schema.txs.updatedAt })
+    .from(schema.txs)
+    .where(and(eq(schema.txs.positionId, pos.id), eq(schema.txs.kind, "rebalance"), inArray(schema.txs.status, ["planned", "submitted"]), sql`${schema.txs.plan}->>'stage' in ('removed', 'opened')`))
+    .limit(1);
+  if (unfinished) {
+    if (Date.now() - unfinished.updatedAt.getTime() > 2 * 60_000) {
+      const slot = Math.floor(Date.now() / (5 * 60_000));
+      await management.add("manage", { positionId: pos.id, kind: "rebalance", reason: "auto_rebalance_resume", activeId: 0 }, { jobId: `mgmt_${pos.id}_rebalance_resume_${slot}`, attempts: 1, removeOnComplete: { age: 86_400 } });
+    }
+    return;
+  }
   // A transaction of this position is in flight (open, copy add/remove, flip…): what the chain shows now is a
   // half-done state (mid-flip the token sits in the wallet). Don't record it, don't decide on it.
   const activity = await positionActivity(db, pos.id);
@@ -378,7 +401,7 @@ async function manageLive(
   const now = Date.now();
   const prevExit = exitStateFrom(pos.exitState);
   const exitState = settling || !pnlKnown ? prevExit : advanceExitState(prevExit, { pnlBps: pnlBps(read.state).pnlBps, activeId, upperBinId: read.state.upperBinId, now }, exits);
-  const state: ManagedPosition = { ...read.state, exit: exitState, now };
+  const state: ManagedPosition = { ...read.state, exit: exitState, now, lastActionAt: activity.lastActionAt?.getTime() ?? null };
   // PnL basis unknown (an old withdrawal was never measured): flips/compound go on, TP/SL wait for the chain ledger.
   const raw = decide(state, mode, pnlKnown ? exits : NO_EXITS, flip);
   let d: Decision = settling ? { do: "hold", pnlBps: raw.pnlBps, valueY: raw.valueY } : raw;
@@ -426,7 +449,7 @@ async function manageLive(
     return;
   }
   const kind = d.do;
-  const reason = d.do === "close" ? d.reason : d.do === "reshape" ? "rl_reshape" : `${d.kind}_flip`;
+  const reason = d.do === "close" ? d.reason : d.do === "reshape" ? "rl_reshape" : d.do === "rebalance" ? `auto_rebalance_${d.direction}` : `${d.kind}_flip`;
   await management.add(
     "manage",
     { positionId: pos.id, kind, reason, activeId },
@@ -464,7 +487,14 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
       const [moving] = await db
         .select({ n: sql<number>`count(*)::int` })
         .from(schema.txs)
-        .where(and(eq(schema.txs.positionId, k.id), inArray(schema.txs.status, ["planned", "submitted"]), gte(schema.txs.createdAt, new Date(Date.now() - 30 * 60_000))));
+        .where(
+          and(
+            eq(schema.txs.positionId, k.id),
+            inArray(schema.txs.status, ["planned", "submitted"]),
+            // An unfinished auto-rebalance holds the money between the old and the new account: never "closed".
+            sql`(${schema.txs.createdAt} > ${new Date(Date.now() - 30 * 60_000)} or ${schema.txs.kind} = 'rebalance')`,
+          ),
+        );
       if ((moving?.n ?? 0) > 0) continue;
       const account = await builder.connection.getAccountInfo(new PublicKey(k.ourPosition), "confirmed").catch(() => undefined);
       if (account !== null) continue; // still exists, or unreadable (undefined): leave it
@@ -513,7 +543,10 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
           state: "ACTIVE",
           dryRun: false,
           managementMode: m?.managementMode ?? "staged_flip",
-          managementParams: (m?.managementParams as Record<string, unknown> | null | undefined) ?? null,
+          managementParams: (m?.managementParams as Record<string, unknown> | null | undefined) ?? {},
+          // Settings are copied at adoption (like a copy's TP/SL); each position is then edited on its own.
+          origin: "manual",
+          compoundMinutes: m?.compoundIntervalMinutes ?? null,
           lowerBinId: p.lower,
           upperBinId: p.upper,
           entryActiveBinId: info.activeBinId,

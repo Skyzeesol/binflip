@@ -701,3 +701,28 @@ Kullanıcı: "geçmiş pozisyonlarda bazı coin'lerin adı gözükmüyor, kontra
   - "Dışarıdan kapatıldı" kontrolü sadece o pozisyonun kendi işlemi sürerken ertelenir.
   - SOL'ün X olduğu havuzda bulunan pozisyon için bir kez bildirim gider (henüz yönetilemiyor).
 - Mod/TP/SL: Settings → General → Manage Manual Position (varsayılan Staged Flip; ayar satırı yoksa da açık).
+
+## 48. Auto-rebalance (HawkFi swapless AR) ve tek tip ayar kartları (15 Aralık 2026)
+
+Kullanıcı: ayarlar başka bir LP aracının "Configure" ekranı gibi tek tip olsun, kolayca açılıp kapanabilsin ve ayarlanabilsin, her birinin altında Türkçe açıklama olsun. Ayrıca: "fiyat range'in üzerine çıktığında HawkFi gibi range'i fiyatın ulaştığı yere taşısın."
+- **Auto-rebalance** (core `arDecision`, `FlipParams.ar`; `management_params`: `arMode` off/up/down/both, `arBufferBins`, `arCooldownMinutes`, `arShape`). HawkFi'nin "Swapless Auto-rebalance" modu: Up only / Down only / Up or Down, cooldown, buffer ve taşıma sonrası şekil. Fixed Schedule ve Swapped AR alınmadı. Varsayılan **kapalı**, her yönetim moduyla birlikte çalışır.
+  - Up: fiyat aralığın `buffer` bin üstündeyse (hepsi SOL), aynı genişlikte (en fazla 300 bin) fiyatın hemen altına SOL konur.
+  - Down: fiyat aralığın altındaysa (hepsi token), token fiyatın hemen üstüne konur.
+  - Çıkışlar (TP/SL…) ve flip'ler önce gelir. Cooldown pozisyonun son onaylı işleminden ölçülür.
+- **Canlı icra** (`apps/executor/src/management.ts` `autoRebalance`) aşamalıdır ve her aşama `txs.plan`'a yazılır:
+  1. %100 çek + kapat.
+  2. Yeni aralıkta boş pozisyon aç. Adres göndermeden önce kaydedilir.
+  3. Yatır: up = SOL (çekilenin %99,5'i), down = gelen token.
+  - Yarıda kalan işi manager 2 dk sonra devam ettirir. Çekim ortasında kalanlar "elle kontrol" olarak işaretlenir.
+  - Pozisyon satırının adresi, aralığı ve girişi güncellenir; flip referansı sıfırlanır. Zincir defteri eski hesabı da okumaya devam eder.
+  - Up'ta kapanışla gelen token fee'leri satılır. Down'da fiyat yeni aralığı da geçtiyse token satılır.
+  - Deneme modu aynı taşımayı sanal modelde yapar.
+- **Kart arayüzü** (`apps/web/components/AutomationCards.tsx`): her kural bir kart. Kartta açık/kapalı işareti (yeşil ✓ / kırmızı ✕, tıklayınca açar/kapatır), kısa kod, ad, özet ve "+" (ayarları açar) var; altında Türkçe açıklama. Kodlar: MG Management mode, AR Auto-rebalance, AC Auto-compound, TP, SL (bounce + hard stop içinde), TS Trailing stop, OR Out of range above. Kullanıldığı yerler:
+  - Settings → Manage Manual Position.
+  - Portfolio'da pozisyonun TP/SL rozeti → **Configure** penceresi (Discard / Save and close).
+  - Kopya pozisyonlarda sadece çıkış kartları görünür; yönetim lider ayarından gelir.
+- **Pozisyon başına ayar:** `PUT /v1/portfolio/positions/:id/config` (kopya olmayan DLMM pozisyonları).
+  - Yönetime alınan kendi pozisyonlar artık `origin = 'manual'` ve ayarları alınırken kopyalanır (compound dahil). Sonra her pozisyon ayrı değiştirilir.
+  - Manager/executor "kendi ayarı" (`own`) = lideri olmayan panel/telegram/manual pozisyonları.
+- Doğrulanmadı: canlı AR mainnet simülasyonu. Parçaları (çek + kapat, boş açılış, ekleme) daha önce ayrı ayrı simüle edildi; uçtan uca zincirde denenmedi.
+- Copy LP diyaloğuna AR eklenmedi (kopyalarda yönetim lider ayarından).

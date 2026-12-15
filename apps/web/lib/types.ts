@@ -149,6 +149,19 @@ export interface PfPosition {
   };
   /** AUTO reopen: null = not opened with AUTO. */
   autoReopen?: { left: number; sizing: "fixed" | "dynamic" } | null;
+  /** Automation settings; `editable` only for own (non-copy) DLMM positions. */
+  config?: {
+    editable: boolean;
+    mode: ManagementMode;
+    flipThresholdPct: number;
+    sellStyle: "above_price" | "ladder" | "stack_to_entry" | "stretch_past_entry";
+    reshapeBins: number;
+    compoundMinutes: number | null;
+    arMode: "off" | "up" | "down" | "both";
+    arBufferBins: number;
+    arCooldownMinutes: number;
+    arShape: "spot" | "curve" | "bid_ask";
+  };
   flips: number | null;
   openedAt: string;
   closedAt: string | null;

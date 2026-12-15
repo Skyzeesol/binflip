@@ -6,6 +6,7 @@ import type { PfDetail, PfPosition } from "@/lib/types";
 import { Amount, Pct, age, tone } from "@/components/Num";
 import { reasonTr, short } from "@/lib/format";
 import { PairCell, closedAt } from "./Positions";
+import { AutomationCards, type AutoConfig } from "@/components/AutomationCards";
 
 function Modal({ title, onClose, children, wide = false }: { title: React.ReactNode; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEffect(() => {
@@ -213,42 +214,52 @@ export function ActionDialog({ p, kind, onClose, onDone }: { p: PfPosition; kind
   );
 }
 
-/** Take profit / stop loss (+ our trailing stop) on one position. */
+/** Configure one position: automation cards (HawkFi style). Copies: exit rules only (management follows the leader). */
 export function ExitsDialog({ p, onClose, onDone }: { p: PfPosition; onClose: () => void; onDone: (msg: string) => void }) {
-  const [tp, setTp] = useState(p.exits.takeProfitPct?.toString() ?? "");
-  const [sl, setSl] = useState(p.exits.stopLossPct?.toString() ?? "");
-  const [tr, setTr] = useState(p.exits.trailingPct?.toString() ?? "");
-  const [bounce, setBounce] = useState(p.exits.slBouncePct?.toString() ?? "");
-  const [hard, setHard] = useState(p.exits.hardStopPct?.toString() ?? "");
-  const [oor, setOor] = useState(p.exits.oorAboveMinutes?.toString() ?? "");
+  const c = p.config;
+  const initial: AutoConfig = {
+    mode: c?.mode ?? p.managementMode,
+    flipThresholdPct: c?.flipThresholdPct ?? 10,
+    sellStyle: c?.sellStyle ?? "above_price",
+    reshapeBins: c?.reshapeBins ?? 12,
+    compoundMinutes: c?.compoundMinutes ?? null,
+    arMode: c?.arMode ?? "off",
+    arBufferBins: c?.arBufferBins ?? 0,
+    arCooldownMinutes: c?.arCooldownMinutes ?? 0,
+    arShape: c?.arShape ?? "bid_ask",
+    takeProfitPct: p.exits.takeProfitPct,
+    stopLossPct: p.exits.stopLossPct,
+    trailingStopPct: p.exits.trailingPct,
+    slBouncePct: p.exits.slBouncePct ?? null,
+    hardStopPct: p.exits.hardStopPct ?? null,
+    oorAboveMinutes: p.exits.oorAboveMinutes ?? null,
+  };
+  const [v, setV] = useState<AutoConfig>(initial);
   const [reopen, setReopen] = useState(p.autoReopen ? String(p.autoReopen.left) : "");
   const [err, setErr] = useState<string | null>(null);
-  const num = (v: string) => (v.trim() === "" ? null : Number(v));
+  const [busy, setBusy] = useState(false);
+  const editable = !!c?.editable;
   const save = async () => {
+    setBusy(true);
+    setErr(null);
     try {
-      await put(`/v1/portfolio/positions/${p.id}/exits`, { takeProfitPct: num(tp), stopLossPct: num(sl), trailingPct: num(tr), slBouncePct: num(bounce), hardStopPct: num(hard), oorAboveMinutes: num(oor), ...(p.autoReopen ? { autoReopenLeft: Math.max(0, Math.round(Number(reopen) || 0)) } : {}) });
-      onDone("Çıkış kuralları kaydedildi.");
+      await put(`/v1/portfolio/positions/${p.id}/exits`, { takeProfitPct: v.takeProfitPct, stopLossPct: v.stopLossPct, trailingPct: v.trailingStopPct, slBouncePct: v.slBouncePct, hardStopPct: v.hardStopPct, oorAboveMinutes: v.oorAboveMinutes, ...(p.autoReopen ? { autoReopenLeft: Math.max(0, Math.round(Number(reopen) || 0)) } : {}) });
+      if (editable) {
+        await put(`/v1/portfolio/positions/${p.id}/config`, { mode: v.mode, flipThresholdPct: v.flipThresholdPct, sellStyle: v.sellStyle, reshapeBins: v.reshapeBins, compoundMinutes: v.compoundMinutes, arMode: v.arMode, arBufferBins: v.arBufferBins, arCooldownMinutes: v.arCooldownMinutes, arShape: v.arShape });
+      }
+      onDone("Ayarlar kaydedildi.");
     } catch (e) {
       setErr((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
   return (
-    <Modal title="Take profit / Stop loss" onClose={onClose}>
+    <Modal title="Configure" onClose={onClose}>
       <div className="stack">
         <PairCell p={p} />
-        <div className="row">
-          <label className="field">Take profit (%)<input type="number" min={0.1} placeholder="kapalı" value={tp} onChange={(e) => setTp(e.target.value)} /></label>
-          <label className="field">Stop loss (%)<input type="number" min={0.1} placeholder="kapalı" value={sl} onChange={(e) => setSl(e.target.value)} /></label>
-        </div>
-        <label className="field">Trailing stop (%) <span className="hint">Binflip eklentisi: pozisyon kâra geçtikten sonra zirveden bu kadar düşerse kapatır.</span>
-          <input type="number" min={0.1} placeholder="kapalı" value={tr} onChange={(e) => setTr(e.target.value)} />
-        </label>
-        <div className="row">
-          <label className="field">Stop after bounce (puan)<input type="number" min={0} placeholder="kapalı" value={bounce} onChange={(e) => setBounce(e.target.value)} /></label>
-          <label className="field">Hard stop (%)<input type="number" min={0} placeholder="kapalı" value={hard} onChange={(e) => setHard(e.target.value)} /></label>
-          <label className="field">Out of range above (dk)<input type="number" min={0} placeholder="kapalı" value={oor} onChange={(e) => setOor(e.target.value)} /></label>
-        </div>
-        <div className="hint">Stop after bounce doluysa SL hemen satmaz: kurulur, dibi izler, PnL dipten bu kadar puan toparlanınca kapatır. Hard stop bu zararda beklemeden kapatır (SL'den derin olmalı).</div>
+        {!editable && <div className="note">Bu bir kopya pozisyon: yönetim modu, compound ve auto-rebalance kopyalanan cüzdanın ayarlarından gelir (Copy LP → Edit). Burada sadece bu pozisyonun çıkış kuralları değişir.</div>}
+        <AutomationCards value={v} onChange={setV} groups={editable ? ["management", "exits"] : ["exits"]} />
         {p.autoReopen && (
           <label className="field">AUTO reopen (kalan tekrar)<input type="number" min={0} max={50} value={reopen} onChange={(e) => setReopen(e.target.value)} />
             <span className="hint">TP, trailing ya da aralık üstü süresiyle kapanınca aynı havuzda aynı ayarlarla yeniden açılır ({p.autoReopen.sizing === "dynamic" ? "kapanıştaki değerle" : "ilk tutarla"}). SL/hard stop'tan sonra açılmaz. 0 = kapat.</span>
@@ -256,11 +267,11 @@ export function ExitsDialog({ p, onClose, onDone }: { p: PfPosition; onClose: ()
         )}
         {p.exits.slArmedLowPct != null && <div className="note">SL kuruldu: en dip PnL %{p.exits.slArmedLowPct.toFixed(2)}. Tepki bekleniyor.</div>}
         {p.exits.oorAboveSince && <div className="note">Fiyat {new Date(p.exits.oorAboveSince).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })} itibarıyla aralığın üstünde.</div>}
-        <div className="note">Boş bırakılan kural kapalıdır. Bu ayar sadece bu pozisyonu etkiler; kopya ayarlarındaki varsayılanlar değişmez.</div>
+        <div className="hint">Bu ayarlar sadece bu pozisyonu etkiler.</div>
         {err && <div className="neg small">{err}</div>}
-        <div className="pop-foot">
-          <button className="btn" onClick={onClose}>Vazgeç</button>
-          <button className="btn btn-primary" onClick={save}>Kaydet</button>
+        <div className="ac-foot">
+          <button className="btn" onClick={onClose}>Discard</button>
+          <button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? "Kaydediliyor…" : "Save and close"}</button>
         </div>
       </div>
     </Modal>
