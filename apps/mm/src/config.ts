@@ -36,6 +36,8 @@ export interface MmConfig {
   leaderFunders: string[];
   fundMinLamports: bigint;
   funderPollMs: number;
+  /** on start, funding-wallet transfers of the last N seconds are checked too (0 = from now) */
+  funderLookbackSec: number;
   /** At most this many wallets followed at once (configured + found); over it the least active idle one is dropped. */
   leadersMax: number;
 }
@@ -119,6 +121,7 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     leaderFunders,
     fundMinLamports: sol("MM_LEADER_FUND_MIN_SOL", 0.5, 0.01, 1000),
     funderPollMs: int("MM_LEADER_FUNDER_POLL_MS", 30_000, 5_000, 600_000),
+    funderLookbackSec: int("MM_LEADER_FUNDER_LOOKBACK_H", 24, 0, 168) * 3600,
     leadersMax: int("MM_LEADERS_MAX", 4, 1, 6),
   };
   if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);

@@ -141,9 +141,11 @@ printf 'MM_LEADER_FUNDERS=GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4\n' >> .en
 - Fon cüzdanı adına sadece operatör imza atabildiği için başkası bu yolla lider ekleyemez. Geçmişi olan adresler (borsa, operatörün başka cüzdanları) eklenmez (`funding_rejected`).
 - Bu yolla bulunan cüzdanın açılışı sadece motorun şekline uyuyorsa kopyalanır: genişlik = round(100 / bin step) (`open_not_engine_shape`).
 - En fazla `MM_LEADERS_MAX` (varsayılan 4) cüzdan izlenir. Fazlası olunca, elimizde kopyası olmayan ve en uzun süredir açılış yapmayan cüzdan bırakılır (`leader_dropped`). Kopyası olan cüzdan bırakılmaz.
-- İlk çalışmada fon cüzdanının geçmişi taranmaz, "şu andan" başlanır. O anda aktif olan cüzdan `MM_LEADER` ile verilir.
+- Servis her açılışta fon cüzdanının son **24 saatini** de tarar (`MM_LEADER_FUNDER_LOOKBACK_H`, 0–168; 0 = eski davranış, "şu andan" başla). Servis kapalıyken ya da ilk kurulumdan önce olan bir cüzdan değişimi böylece kaçmaz (`funder_lookback`, bulunanlarda `via: "lookback"`). Geç bulunan cüzdan, fonlaması son 10 dk içinde değilse "şu andan" izlenir; eski açılışları kopyalanmaz.
+- Bir cüzdan, ilk fonlamasından sonraki bir ek fonlamada reddedilmişse (o anda geçmişi vardır), geriye dönük taramada **ilk** fonlaması yine değerlendirilir.
+- En az 10 dk eski bir fon işlemi 3 denemede okunamazsa (bazı RPC'ler kesinleşmiş işlem için kalıcı olarak boş dönüyor) kaydedilip atlanır (`funder_tx_unreadable`); tek bir işlem takibi durdurmaz.
 - Bulunan cüzdanlar `mm-data/leader-discovery.json` dosyasında tutulur; yeniden başlatmada `.env.mm`'i değiştirmeye gerek kalmaz.
-- Kayıtlar `mm-data/leaders.<gün>.jsonl`: `leader_found`, `leader_added`, `leader_dropped`, `funding_rejected`, `over_limit`, `open_not_engine_shape`.
+- Kayıtlar `mm-data/leaders.<gün>.jsonl`: `leader_found`, `leader_added`, `leader_dropped`, `funding_rejected`, `over_limit`, `open_not_engine_shape`, `funder_lookback`, `funder_tx_unreadable`.
 - Birden çok cüzdan izlenirken aynı havuzda en fazla bir pozisyonumuz olur (yukarıda).
 - Doğrulama (11 Aralık, gerçek zincir, imleçler 7 Aralık 21:00'e alınarak): 9BeSx, 6Dkp, AhWZ, Fce8, 3yUL ve 5Gk3'ün hepsi fonlandıkları işlemde bulundu; yanlış ekleme yok.
 

@@ -30,13 +30,13 @@ function chain() {
   return { sigs, txs, add, rpc };
 }
 
-function setup(followed: string[] = []) {
+function setup(followed: string[] = [], extra: { lookbackSec?: number; now?: () => number } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "disc-"));
   const c = chain();
   const found: FoundLeader[] = [];
   const records: Array<Record<string, unknown>> = [];
   const fol = new Set(followed);
-  const make = () => new LeaderDiscovery(c.rpc, { funders: [FUNDER], minLamports: 0.5e9, stateFile: path.join(dir, "d.json") }, async (l) => { found.push(l); fol.add(l.dest); }, (w) => fol.has(w), (_k, o) => records.push(o));
+  const make = (more: { lookbackSec?: number; now?: () => number } = {}) => new LeaderDiscovery(c.rpc, { funders: [FUNDER], minLamports: 0.5e9, stateFile: path.join(dir, "d.json"), ...extra, ...more }, async (l) => { found.push(l); fol.add(l.dest); }, (w) => fol.has(w), (_k, o) => records.push(o));
   return { dir, c, found, records, make, fol };
 }
 
@@ -138,6 +138,93 @@ describe("LeaderDiscovery", () => {
     s.c.add(["PREP"], "p0", ptx([]), T0 - 600); // a setup tx 10 min before the funding: still fresh
     s.c.add(["PREP"], "fundp", ptx([]), T0);
     expect(await d.fresh("PREP", T0, "fundp")).toEqual({ ok: true });
+  });
+});
+
+describe("LeaderDiscovery lookback (rotation while the service was down or before its start)", () => {
+  const H = 3600;
+  const now = () => T0 + 6 * H;
+
+  it("a fresh wallet funded within the lookback is followed on the first poll; older fundings are not", async () => {
+    const s = setup(["CURRENT"], { lookbackSec: 24 * H, now });
+    s.c.add([FUNDER, "ANCIENT"], "f-old", ptx([transfer(FUNDER, "ANCIENT", 50)], [], T0 - 30 * H), T0 - 30 * H); // outside 24 h
+    s.c.add([FUNDER, "NEWBOT"], "f1", ptx([transfer(FUNDER, "NEWBOT", 30)], [], T0), T0);
+    for (let i = 0; i < 5; i++) s.c.add(["NEWBOT"], `n${i}`, ptx([]), T0 + 600 + i); // busy since its funding
+    s.c.add([FUNDER, "NEWBOT"], "f2", ptx([transfer(FUNDER, "NEWBOT", 5)], [], T0 + H), T0 + H); // top-up
+    s.c.add([FUNDER], "f3", ptx([], [], T0 + 2 * H), T0 + 2 * H);
+    const d = s.make();
+    await d.poll();
+    expect(s.found.map((f) => [f.dest, f.sig])).toEqual([["NEWBOT", "f1"]]);
+    expect(s.records.map((r) => [r.kind, r.via ?? null])).toEqual([["funder_lookback", null], ["leader_found", "lookback"]]);
+    expect(d.state.cursors[FUNDER]).toBe("f3");
+    // the next poll goes on from the cursor, no second scan
+    const calls = s.c.rpc.calls;
+    await d.poll();
+    expect(s.c.rpc.calls).toBe(calls);
+    expect(s.found).toHaveLength(1);
+  });
+
+  it("the 14 Dec case: started after the rotation, a later top-up was rejected; a restart finds the wallet from its first funding", async () => {
+    const s = setup(["OLDBOT"]);
+    s.c.add([FUNDER, "NEWBOT"], "f1", ptx([transfer(FUNDER, "NEWBOT", 30)], [], T0), T0); // rotation at T0
+    for (let i = 0; i < 5; i++) s.c.add(["NEWBOT"], `n${i}`, ptx([]), T0 + 600 + i);
+    s.c.add([FUNDER], "f2", ptx([], [], T0 + 5 * H), T0 + 5 * H);
+    const first = s.make(); // the old behaviour: start from now (5 h after the rotation)
+    await first.poll();
+    s.c.add([FUNDER, "NEWBOT"], "f3", ptx([transfer(FUNDER, "NEWBOT", 5)], [], T0 + 5.5 * H), T0 + 5.5 * H); // top-up
+    await first.poll();
+    expect(s.found).toEqual([]);
+    expect(first.state.rejected.map((r) => [r.dest, r.why])).toEqual([["NEWBOT", "has_older_history"]]);
+    const restarted = s.make({ lookbackSec: 24 * H, now });
+    await restarted.poll();
+    expect(s.found.map((f) => [f.dest, f.sig])).toEqual([["NEWBOT", "f1"]]);
+    expect(restarted.state.cursors[FUNDER]).toBe("f3"); // the existing cursor is kept
+  });
+
+  it("an unreadable tx in the lookback is retried on the next poll", async () => {
+    const s = setup([], { lookbackSec: 24 * H, now });
+    s.c.add([FUNDER, "NEWBOT"], "f1", null, T0);
+    const d = s.make();
+    await d.poll();
+    expect(s.found).toEqual([]);
+    expect(d.state.cursors[FUNDER]).toBeUndefined();
+    s.c.txs.set("f1", ptx([transfer(FUNDER, "NEWBOT", 24)], [], T0));
+    await d.poll();
+    expect(s.found.map((f) => f.dest)).toEqual(["NEWBOT"]);
+    expect(d.state.cursors[FUNDER]).toBe("f1");
+  });
+
+  it("a finalized tx that stays unreadable is passed over after 3 reads (10+ min old), not retried forever", async () => {
+    const s = setup([], { lookbackSec: 24 * H, now });
+    s.c.add([FUNDER], "gone", null, T0 - H); // the RPC returns null for it for good
+    s.c.add([FUNDER, "NEWBOT"], "f1", ptx([transfer(FUNDER, "NEWBOT", 24)], [], T0), T0);
+    const d = s.make();
+    await d.poll();
+    await d.poll();
+    expect(s.found).toEqual([]);
+    await d.poll(); // third failed read: skipped, the rest of the window is handled
+    expect(s.found.map((f) => f.dest)).toEqual(["NEWBOT"]);
+    expect(s.records.filter((r) => r.kind === "funder_tx_unreadable").map((r) => r.sig)).toEqual(["gone"]);
+    expect(d.state.cursors[FUNDER]).toBe("f1");
+    // a fresh tx (under 10 min) that is not readable yet is still waited for
+    const t = setup([], { now: () => T0 + 120 });
+    t.c.add([FUNDER], "f0", ptx([]), T0);
+    const e = t.make();
+    await e.poll();
+    t.c.add([FUNDER, "NEWBOT"], "f1", null, T0 + 60);
+    for (let i = 0; i < 5; i++) await e.poll();
+    expect(e.state.cursors[FUNDER]).toBe("f0");
+  });
+
+  it("a wallet with older history is still rejected in the lookback, and an already found wallet is not added twice", async () => {
+    const s = setup([], { lookbackSec: 24 * H, now });
+    s.c.add(["EXCHANGE"], "old", ptx([]), T0 - 30 * 86400);
+    s.c.add([FUNDER, "EXCHANGE"], "f1", ptx([transfer(FUNDER, "EXCHANGE", 40)], [], T0), T0);
+    s.c.add([FUNDER, "NEWBOT"], "f2", ptx([transfer(FUNDER, "NEWBOT", 30)], [], T0 + 60), T0 + 60);
+    await s.make().poll();
+    await s.make().poll(); // a second restart scans the same window again
+    expect(s.found.map((f) => f.dest)).toEqual(["NEWBOT"]);
+    expect(s.records.filter((r) => r.kind === "funding_rejected").map((r) => r.dest)).toEqual(["EXCHANGE"]);
   });
 });
 

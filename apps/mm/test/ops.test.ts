@@ -34,7 +34,7 @@ describe("settings are validated before anything starts", () => {
   });
   it("automatic discovery: off by default; funders are public keys, not followed leaders; limit covers the configured wallets", () => {
     const A = "6DkpcSfJiSGXY5p7FrWDaMhS2uoiVpDU6P9nS7X44ymV", F = "GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4";
-    expect(parseMmConfig({ MM_LEADER: A })).toMatchObject({ leaderFunders: [], fundMinLamports: 500_000_000n, funderPollMs: 30_000, leadersMax: 4 });
+    expect(parseMmConfig({ MM_LEADER: A })).toMatchObject({ leaderFunders: [], fundMinLamports: 500_000_000n, funderPollMs: 30_000, funderLookbackSec: 24 * 3600, leadersMax: 4 });
     expect(parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: ` ${F} ` })).toMatchObject({ leaderFunders: [F] });
     expect(() => parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: "nope" })).toThrow(/MM_LEADER_FUNDERS.*nope/);
     expect(() => parseMmConfig({ MM_LEADER: A, MM_LEADER_FUNDERS: A })).toThrow(/also a followed leader/);

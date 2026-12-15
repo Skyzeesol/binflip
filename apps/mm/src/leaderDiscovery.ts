@@ -73,11 +73,23 @@ export interface DiscoveryOptions {
   stateFile: string;
   /** a wallet with any signature older than (funding time − freshSec) is not a new bot wallet */
   freshSec?: number;
+  /**
+   * On the first poll of each run, also check the funding wallets' transfers of the last
+   * `lookbackSec` (0 = start from now). A rotation that happened while the service was down or
+   * before it was first started is found this way.
+   */
+  lookbackSec?: number;
+  /** clock (seconds), for tests */
+  now?: () => number;
 }
 
 export class LeaderDiscovery {
   state: DiscoveryState = { v: 1, cursors: {}, found: [], rejected: [] };
   private readonly funders: Set<string>;
+  /** funding wallets whose lookback scan is done in this run */
+  private readonly scanned = new Set<string>();
+  /** failed reads per signature (in this run) */
+  private readonly misses = new Map<string, number>();
 
   constructor(
     private readonly rpc: DiscoveryRpc,
@@ -131,13 +143,71 @@ export class LeaderDiscovery {
     return { ok: true };
   }
 
+  private now(): number {
+    return this.opts.now ? this.opts.now() : Math.floor(Date.now() / 1000);
+  }
+
   /**
-   * One poll of every funding wallet. A first poll of a funding wallet starts from "now" (its past
-   * transfers are not replayed; already-running wallets are configured by hand). A transaction
-   * that cannot be read stops that funding wallet's poll; it is retried next time.
+   * Read a funding-wallet tx. null = not readable yet (stop, retry next poll). "skip" = a tx at
+   * least 10 min old that failed 3 reads: some RPCs return null for a finalized tx for good, and
+   * one such tx must not stop discovery forever; it is recorded and passed over.
+   */
+  private async readTx(funder: string, s: SigInfo): Promise<ParsedTx | null | "skip"> {
+    const tx = await this.rpc.getParsedTransaction(s.signature);
+    if (tx) return tx;
+    const n = (this.misses.get(s.signature) ?? 0) + 1;
+    this.misses.set(s.signature, n);
+    if (n >= 3 && typeof s.blockTime === "number" && this.now() - s.blockTime >= 600) {
+      this.record("leaders", { t: this.now(), kind: "funder_tx_unreadable", funder, sig: s.signature, txT: s.blockTime });
+      return "skip";
+    }
+    return null;
+  }
+
+  /**
+   * The lookback scan of one funding wallet: its transfers of the last `lookbackSec`, oldest
+   * first, judged like new ones (`consider` skips wallets already followed, found or rejected for
+   * that funding). An existing cursor is not moved (the normal poll goes on from it); without a
+   * cursor the newest signature becomes the cursor. false = a tx was not readable (retried).
+   */
+  private async scanBack(funder: string): Promise<boolean> {
+    const cutoff = this.now() - (this.opts.lookbackSec ?? 0);
+    const sigs: SigInfo[] = [];
+    let before: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const got = await this.rpc.getSignaturesForAddress(funder, { limit: 1000, ...(before ? { before } : {}) });
+      sigs.push(...got);
+      const last = got.at(-1);
+      if (got.length < 1000 || !last || (typeof last.blockTime === "number" && last.blockTime < cutoff)) break;
+      before = last.signature;
+    }
+    const window = sigs.filter((s) => typeof s.blockTime === "number" && s.blockTime >= cutoff);
+    this.record("leaders", { t: this.now(), kind: "funder_lookback", funder, fromT: cutoff, sigs: window.length });
+    for (const s of [...window].reverse()) {
+      if (s.err) continue;
+      const tx = await this.readTx(funder, s);
+      if (tx === "skip") continue;
+      if (!tx) return false;
+      for (const f of fundingTransfers(tx, s.signature, this.funders, this.opts.minLamports)) await this.consider(f, "lookback");
+    }
+    if (!this.state.cursors[funder] && sigs[0]) {
+      this.state.cursors[funder] = sigs[0].signature;
+      this.save();
+    }
+    return true;
+  }
+
+  /**
+   * One poll of every funding wallet. The first poll of each run checks the last `lookbackSec`
+   * (scanBack); without a lookback, a funding wallet seen for the first time starts from "now". A
+   * transaction that cannot be read stops that funding wallet's poll; it is retried next time.
    */
   async poll(): Promise<void> {
     for (const funder of this.funders) {
+      if ((this.opts.lookbackSec ?? 0) > 0 && !this.scanned.has(funder)) {
+        if (await this.scanBack(funder)) this.scanned.add(funder);
+        continue;
+      }
       const cursor = this.state.cursors[funder];
       if (!cursor) {
         const [newest] = await this.rpc.getSignaturesForAddress(funder, { limit: 1 });
@@ -148,9 +218,9 @@ export class LeaderDiscovery {
       if (sigs.length === 1000) this.record("leaders", { t: Math.floor(Date.now() / 1000), kind: "funder_gap", funder, note: "1000+ new signatures: only the newest page is checked" });
       for (const s of [...sigs].reverse()) {
         if (!s.err) {
-          const tx = await this.rpc.getParsedTransaction(s.signature);
+          const tx = await this.readTx(funder, s);
           if (!tx) return; // not readable yet: retry next poll, cursor stays before it
-          for (const f of fundingTransfers(tx, s.signature, this.funders, this.opts.minLamports)) await this.consider(f);
+          if (tx !== "skip") for (const f of fundingTransfers(tx, s.signature, this.funders, this.opts.minLamports)) await this.consider(f);
         }
         this.state.cursors[funder] = s.signature;
         this.save();
@@ -158,21 +228,24 @@ export class LeaderDiscovery {
     }
   }
 
-  private async consider(f: Funding): Promise<void> {
+  private async consider(f: Funding, via: "poll" | "lookback" = "poll"): Promise<void> {
     if (this.funders.has(f.dest) || this.followed(f.dest) || this.isFound(f.dest)) return; // top-up of a known wallet
-    if (this.state.rejected.some((r) => r.dest === f.dest)) return;
+    // a wallet rejected at a funding is not re-checked at later ones; an EARLIER funding (seen by
+    // a lookback) still is: a top-up after the first funding is rejected (the wallet has history
+    // by then), the first funding is not
+    if (this.state.rejected.some((r) => r.dest === f.dest && r.t <= f.t)) return;
     const fr = await this.fresh(f.dest, f.t, f.sig);
     if (!fr.ok) {
       this.state.rejected.push({ dest: f.dest, funder: f.funder, sig: f.sig, why: fr.why!, t: f.t });
-      this.record("leaders", { kind: "funding_rejected", ...f, fundedAt: f.t, t: Math.floor(Date.now() / 1000), why: fr.why });
+      this.record("leaders", { kind: "funding_rejected", ...f, fundedAt: f.t, t: this.now(), why: fr.why, via });
       this.save();
       return;
     }
-    const l: FoundLeader = { ...f, addedAt: Math.floor(Date.now() / 1000) };
+    const l: FoundLeader = { ...f, addedAt: this.now() };
     await this.onFound(l); // throws → cursor not advanced → retried next poll
     this.state.found.push(l);
     this.save();
-    this.record("leaders", { kind: "leader_found", ...f, fundedAt: f.t, t: l.addedAt });
+    this.record("leaders", { kind: "leader_found", ...f, fundedAt: f.t, t: l.addedAt, via });
   }
 }
 

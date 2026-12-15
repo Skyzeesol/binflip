@@ -291,7 +291,7 @@ await runService("mm", async ({ config, log }) => {
         getSignaturesForAddress: (a, o) => leaderRpc.getSignaturesForAddress(a, o) as never,
         getParsedTransaction: (sig) => leaderRpc.call<ParsedTx | null>("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]),
       },
-      { funders: cfg.leaderFunders, minLamports: Number(cfg.fundMinLamports), stateFile: path.join(OUT_DIR, "leader-discovery.json") },
+      { funders: cfg.leaderFunders, minLamports: Number(cfg.fundMinLamports), stateFile: path.join(OUT_DIR, "leader-discovery.json"), lookbackSec: cfg.funderLookbackSec },
       async (l: FoundLeader) => {
         // from the funding on if it is recent (its first opens are copied); a funding found late
         // (service was down) starts from now: opens older than 2 min are not copied anyway, and
@@ -365,7 +365,7 @@ await runService("mm", async ({ config, log }) => {
   loop("leader", TX_POLL_MS, pollLeader);
   if (discovery) {
     loop("leader-discovery", cfg.funderPollMs, () => discovery.poll());
-    log.info({ funders: cfg.leaderFunders, minSol: Number(cfg.fundMinLamports) / 1e9, max: cfg.leadersMax, followed: followedWallets() }, "automatic leader discovery on: fresh wallets funded by these wallets are followed");
+    log.info({ funders: cfg.leaderFunders, minSol: Number(cfg.fundMinLamports) / 1e9, lookbackH: cfg.funderLookbackSec / 3600, max: cfg.leadersMax, followed: followedWallets() }, "automatic leader discovery on: fresh wallets funded by these wallets are followed");
   }
   if (scout) {
     const getJson = async (url: string) => {
