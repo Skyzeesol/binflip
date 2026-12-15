@@ -22,6 +22,7 @@ import {
   type TxSender,
 } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
+import { type Progress, zapLeftover } from "./zap.js";
 
 export interface OpenLive {
   builder: DlmmTxBuilder;
@@ -45,7 +46,11 @@ export function startManualOpen(p: {
   notifications: Queue<NotificationJob>;
   live: OpenLive | null;
   serial: <T>(fn: () => Promise<T>) => Promise<T>;
-  zapBuyMint: (mint: string, lamports: bigint, onSignature: (sig: string) => Promise<void>) => Promise<bigint>;
+  zapBuyMint: (mint: string, lamports: bigint, onSignature: (sig: string) => Promise<void>, progress?: Progress) => Promise<bigint>;
+  /** Sells what a failed zap left in the wallet (live only). */
+  sellLeftover?: (j: { userId: string; key: string; positionId: string | null; mint: string; pool: string; amount: bigint; label: string }) => Promise<void>;
+  /** Closes a recorded, still-empty position after a short wait and takes its rent back (live only). */
+  closeEmptyLater?: (positionId: string) => Promise<void>;
 }) {
   const { db, config, log } = p;
   const reader = p.live?.builder ?? new DlmmTxBuilder(createConnection(config.SOLANA_RPC_URL), PublicKey.default);
@@ -179,8 +184,12 @@ export function startManualOpen(p: {
       sigs.push(sig);
       await db.update(schema.txs).set({ status: "submitted", signature: sig, plan: { ...j, signatures: sigs } as never }).where(eq(schema.txs.id, t.id));
     };
+    const progress: Progress = { position: null };
     const sendAll = async (built: BuiltTxs) => {
-      for (const [i, tx] of built.txs.entries()) await l.sender.send(tx, built.extraSigners.get(i) ?? [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
+      for (const [i, tx] of built.txs.entries()) {
+        await l.sender.send(tx, built.extraSigners.get(i) ?? [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
+        if (i === 0 && built.position) progress.position ??= built.position;
+      }
       return built.position ?? null;
     };
 
@@ -190,13 +199,13 @@ export function startManualOpen(p: {
         const info = await l.damm.poolInfo(j.pool);
         const mint = info.solIsA ? info.mintB : info.mintA;
         const swap = lamports / 2n;
-        const tokens = await p.zapBuyMint(mint, swap, onSignature);
+        const tokens = await p.zapBuyMint(mint, swap, onSignature, progress);
         const rest = lamports - swap;
         position = await sendAll(await l.damm.open({ pool: j.pool, ...(info.solIsA ? { amountA: rest, amountB: tokens } : { amountA: tokens, amountB: rest }), slippageBps: 300 }));
       } else if (tokenShare > 0) {
         // Zap In: buy the token share of the range, then add both sides.
         const swap = BigInt(Math.floor(Number(lamports) * tokenShare));
-        const tokens = swap > 0n ? await p.zapBuyMint(mintX!, swap, onSignature) : 0n;
+        const tokens = swap > 0n ? await p.zapBuyMint(mintX!, swap, onSignature, progress) : 0n;
         const created = await l.builder.open({ pool: j.pool, lowerBinId: lower!, upperBinId: upper!, amountSol: 0n, strategy: j.strategy, slippagePct: 1 });
         position = await sendAll(created);
         await sendAll(await l.builder.addTwoSided({ pool: j.pool, position: position!, lowerBinId: lower!, upperBinId: upper!, amountSol: lamports - swap, amountToken: tokens, strategy: j.strategy, slippagePct: 1 }));
@@ -209,6 +218,29 @@ export function startManualOpen(p: {
       }
     } catch (err) {
       await db.update(schema.txs).set({ status: sigs.length ? "submitted" : "failed", reason: sigs.length ? "partial_needs_review" : t.reason, error: (err as Error).message.slice(0, 2000) }).where(eq(schema.txs.id, t.id));
+      // The position account exists on chain: record it so it is managed (and can be closed for its
+      // rent) instead of sitting untracked until the wallet scan finds it. Never re-sent.
+      // Recorded as an empty OPENING copy: the empty-position check closes it if nothing went in.
+      let positionId: string | null = null;
+      if (progress.position && j.protocol === "dlmm") {
+        const [pos] = await db
+          .insert(schema.positions)
+          .values({ ...base, state: "OPENING", dryRun: false, ourPosition: progress.position, agentWalletId: l.agentWalletId, depositedSol: 0n, fundedAt: null, autoReopen: null })
+          .returning({ id: schema.positions.id })
+          .catch((e) => (log.error({ err: (e as Error).message }, "could not record the partially opened position"), []));
+        positionId = pos?.id ?? null;
+        if (positionId) {
+          await db.update(schema.txs).set({ positionId }).where(eq(schema.txs.id, t.id));
+          await p.closeEmptyLater?.(positionId).catch((e) => log.error({ err: (e as Error).message }, "could not queue the empty-position check"));
+        }
+      }
+      const left = await zapLeftover(l.builder, progress, log);
+      if (left && p.sellLeftover) {
+        await p.sellLeftover({ userId: j.userId, key: `${key}_zapleft`, positionId, mint: left.mint, pool: j.pool, amount: left.amount, label }).catch((e) =>
+          log.error({ err: (e as Error).message }, "could not queue the zap leftover for sale"),
+        );
+        (err as Error).message += " · zap ile alınan token SOL'e çevrilmek üzere kuyrukta";
+      }
       throw err;
     }
     const [pos] = await db

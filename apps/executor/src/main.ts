@@ -43,6 +43,7 @@ import { startSwapBack } from "./swapback.js";
 import { startAccount } from "./account.js";
 import { startManualOpen } from "./manualOpen.js";
 import { startManagement } from "./management.js";
+import { type Progress, zapLeftover } from "./zap.js";
 
 type PositionRow = typeof schema.positions.$inferSelect;
 type EventRow = typeof schema.leaderEvents.$inferSelect;
@@ -96,7 +97,17 @@ await runService("executor", async ({ config, log }) => {
     notifications,
     live,
     serial,
-    zapBuyMint: (mint, lamports, onSignature) => zapBuyMint(live!, mint, lamports, config, onSignature),
+    zapBuyMint: (mint, lamports, onSignature, progress) => zapBuyMint(live!, mint, lamports, config, onSignature, progress),
+    sellLeftover: live
+      ? async (j) => {
+          await live.swapback!.enqueue({ userId: j.userId, key: j.key, leaderEventId: null, positionId: j.positionId, mint: j.mint, pool: j.pool, amount: j.amount.toString(), label: j.label });
+        }
+      : undefined,
+    closeEmptyLater: live
+      ? async (positionId) => {
+          await live.managementQueue!.add("manage", { positionId, kind: "close_empty", reason: "unfunded_empty", activeId: 0 }, { jobId: `mgmt_${positionId}_close_empty`, delay: 60_000, attempts: 3, backoff: { type: "exponential", delay: 10_000 } });
+        }
+      : undefined,
   });
 
   const worker = new Worker<ExecutionJob>(
@@ -359,7 +370,7 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
       .set({ status: "submitted", signature: sig, attempts: sql`${schema.txs.attempts} + 1`, plan: sql`jsonb_set(${schema.txs.plan}, '{signatures}', ${JSON.stringify(signatures)}::jsonb)` })
       .where(eq(schema.txs.id, t.id));
   };
-  const progress: { position: string | null } = { position: null };
+  const progress: Progress = { position: null };
   try {
     const tokenMint = action.mintY === WSOL_MINT ? action.mintX : action.mintX === WSOL_MINT ? action.mintY : null;
     const exits = plan.do === "remove" || plan.do === "close";
@@ -442,10 +453,19 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
         log.error({ err: (e as Error).message }, "could not record the partially opened position"),
       );
     }
+    const left = await zapLeftover(l.builder, progress, log);
+    if (left && action.pool) {
+      const [p] = progress.position
+        ? await db.select({ id: schema.positions.id }).from(schema.positions).where(and(eq(schema.positions.userId, ev.userId), eq(schema.positions.ourPosition, progress.position)))
+        : [];
+      await l.swapback!.enqueue({ userId: ev.userId, key: `${ev.id}_zapleft`, leaderEventId: ev.id, positionId: p?.id ?? ours?.id ?? null, mint: left.mint, pool: action.pool, amount: left.amount.toString(), label: leader.label }).catch((e) =>
+        log.error({ err: (e as Error).message }, "could not queue the zap leftover for sale"),
+      );
+    }
     return {
       ...base,
       outcome: "failed",
-      text: `❌ ${leader.label}: ${plan.do} başarısız: ${msg.slice(0, 200)}${signatures.length ? ` (gönderilen: ${signatures.length} işlem, kontrol edin)` : ""}`,
+      text: `❌ ${leader.label}: ${plan.do} başarısız: ${msg.slice(0, 200)}${signatures.length ? ` (gönderilen: ${signatures.length} işlem, kontrol edin)` : ""}${left ? "\n🔁 Zap ile alınıp pozisyona giremeyen token SOL'e çevrilmek üzere kuyruğa alındı." : ""}`,
     };
   }
 }
@@ -460,7 +480,7 @@ async function executeLive(
   config: Config,
   log: Logger,
   userId: string,
-  progress: { position: string | null } = { position: null },
+  progress: Progress = { position: null },
 ): Promise<{ position: string | null; leftoverToken?: bigint }> {
   const res = await executeLiveInner(l, plan, a, ours, onSignature, config, log, userId, progress);
   return typeof res === "object" && res !== null ? res : { position: res };
@@ -475,7 +495,7 @@ async function executeLiveInner(
   config: Config,
   log: Logger,
   userId: string,
-  progress: { position: string | null } = { position: null },
+  progress: Progress = { position: null },
 ): Promise<string | null | { position: string | null; leftoverToken?: bigint }> {
   const opts = { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature };
   const sendAll = async (built: BuiltTxs) => {
@@ -488,7 +508,7 @@ async function executeLiveInner(
     return built.position;
   };
   const pool = a.pool!;
-  if (a.protocol === "damm_v2") return executeDamm(l, plan, a, ours, onSignature, config, sendAll);
+  if (a.protocol === "damm_v2") return executeDamm(l, plan, a, ours, onSignature, config, sendAll, progress);
   const slippagePct = 1;
 
   switch (plan.do) {
@@ -498,7 +518,7 @@ async function executeLiveInner(
         // Zap: empty position on the leader's range, then a two-sided add in the leader's ratio.
         const created = await l.builder.open({ pool, lowerBinId: a.lowerBinId, upperBinId: a.upperBinId, amountSol: 0n, strategy: a.strategy, slippagePct });
         const position = (await sendAll(created))!;
-        const tokens = await zapBuy(l, pool, plan.swapSol, config, onSignature);
+        const tokens = await zapBuy(l, pool, plan.swapSol, config, onSignature, progress);
         await sendAll(await l.builder.addTwoSided({ pool, position, lowerBinId: a.lowerBinId, upperBinId: a.upperBinId, amountSol: plan.amountSol - plan.swapSol, amountToken: tokens, strategy: a.strategy, slippagePct }));
         return position;
       }
@@ -525,7 +545,7 @@ async function executeLiveInner(
         // Smart Token Retention: put the kept token back first; zap only for what is still missing.
         const info = await l.builder.poolInfo(pool);
         const kept = plan.tokenFromHold ? await l.swapback!.takeHeld(userId, info.solIsY ? info.mintX : info.mintY, plan.tokenFromHold) : 0n;
-        const bought = plan.swapSol && plan.swapSol > 0n ? await zapBuy(l, pool, plan.swapSol, config, onSignature) : 0n;
+        const bought = plan.swapSol && plan.swapSol > 0n ? await zapBuy(l, pool, plan.swapSol, config, onSignature, progress) : 0n;
         const tokens = kept + bought;
         return sendAll(
           await l.builder.addTwoSided({
@@ -863,13 +883,14 @@ async function poolInfoSafe(config: Config, pool: string, log: Logger): Promise<
 }
 
 /** LP Agent zap: buy the token's share with SOL via Jupiter; returns the token amount received. */
-async function zapBuy(l: Live, pool: string, lamports: bigint, config: Config, onSignature: (sig: string) => Promise<void>): Promise<bigint> {
+async function zapBuy(l: Live, pool: string, lamports: bigint, config: Config, onSignature: (sig: string) => Promise<void>, progress?: Progress): Promise<bigint> {
   const info = await l.builder.poolInfo(pool);
-  return zapBuyMint(l, info.solIsY ? info.mintX : info.mintY, lamports, config, onSignature);
+  return zapBuyMint(l, info.solIsY ? info.mintX : info.mintY, lamports, config, onSignature, progress);
 }
 
-async function zapBuyMint(l: Live, mint: string, lamports: bigint, config: Config, onSignature: (sig: string) => Promise<void>): Promise<bigint> {
+async function zapBuyMint(l: Live, mint: string, lamports: bigint, config: Config, onSignature: (sig: string) => Promise<void>, progress?: Progress): Promise<bigint> {
   const before = await l.builder.tokenBalance(mint);
+  if (progress && !progress.zap) progress.zap = { mint, before };
   const q = await jupiter.quoteFromSol(mint, lamports, 300);
   const { tx, lastValidBlockHeight } = await jupiter.buildSwap(q, l.publicKey, 2_000_000);
   await l.sender.sendVersioned(tx, lastValidBlockHeight, { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
@@ -904,13 +925,14 @@ async function executeDamm(
   onSignature: (sig: string) => Promise<void>,
   config: Config,
   sendAll: (b: BuiltTxs) => Promise<string | null>,
+  progress?: Progress,
 ): Promise<string | null> {
   const pool = a.pool!;
   const info = await l.damm.poolInfo(pool);
   if (!info.solIsA && !info.solIsB) throw new Error("DAMM V2 pool has no SOL side");
   const mint = info.solIsA ? info.mintB : info.mintA;
   const split = async (sol: bigint, swap: bigint) => {
-    const tokens = swap > 0n ? await zapBuyMint(l, mint, swap, config, onSignature) : 0n;
+    const tokens = swap > 0n ? await zapBuyMint(l, mint, swap, config, onSignature, progress) : 0n;
     const rest = sol - swap;
     return info.solIsA ? { amountA: rest, amountB: tokens } : { amountA: tokens, amountB: rest };
   };
