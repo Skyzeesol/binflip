@@ -8,6 +8,12 @@ const OPEN_EVERY_MS = 2 * 60_000;
 const SETTLE_MS = 60_000;
 const PER_TICK = 15;
 
+/** Positions whose sync failed: not retried before `until` (1, 2, 4… up to 30 min), so one bad account can't eat every run. */
+const failures = new Map<string, { n: number; until: number }>();
+export function backoffMs(n: number) {
+  return Math.min(30 * 60_000, 60_000 * 2 ** Math.max(0, n - 1));
+}
+
 type Ledger = NonNullable<(typeof schema.positions.$inferSelect)["ledger"]>;
 
 /**
@@ -20,12 +26,14 @@ export async function syncLedgers(db: Db, rpc: SolanaRpc, builder: DlmmTxBuilder
     .from(schema.positions)
     .where(and(eq(schema.positions.dryRun, false), eq(schema.positions.protocol, "dlmm"), isNotNull(schema.positions.ourPosition)));
   const due = rows
+    .filter((p) => (failures.get(p.id)?.until ?? 0) <= now)
     .filter((p) => {
       const at = p.ledger?.at ?? 0;
       if (p.state === "CLOSED") return !p.ledger || (p.closedAt !== null && at < p.closedAt.getTime() + SETTLE_MS && now - p.closedAt.getTime() > SETTLE_MS);
       return now - at > OPEN_EVERY_MS;
     })
-    .sort((a, b) => (a.ledger?.at ?? 0) - (b.ledger?.at ?? 0))
+    // Open positions first (their numbers are on screen and feed TP/SL), then the oldest sync.
+    .sort((a, b) => Number(a.state === "CLOSED") - Number(b.state === "CLOSED") || (a.ledger?.at ?? 0) - (b.ledger?.at ?? 0))
     .slice(0, PER_TICK);
 
   for (const p of due) {
@@ -56,8 +64,11 @@ export async function syncLedgers(db: Db, rpc: SolanaRpc, builder: DlmmTxBuilder
         .update(schema.positions)
         .set({ ledger: { ...totals, sigs, at: now } })
         .where(eq(schema.positions.id, p.id));
+      failures.delete(p.id);
     } catch (err) {
-      log.warn({ position: p.id, err: (err as Error).message }, "ledger sync failed");
+      const n = (failures.get(p.id)?.n ?? 0) + 1;
+      failures.set(p.id, { n, until: Date.now() + backoffMs(n) });
+      log.warn({ position: p.id, err: (err as Error).message, retryInMs: backoffMs(n) }, "ledger sync failed");
     }
   }
 }

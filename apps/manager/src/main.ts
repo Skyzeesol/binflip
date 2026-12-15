@@ -103,18 +103,16 @@ await runService("manager", async ({ config, log }) => {
 
   let running = false;
   let stopped = false;
-  let ticks = 0;
   let moved = false;
   let timer: NodeJS.Timeout | null = null;
   const notifyFn = (userId: string, text: string) => notifications.add("notify", { userId, text, kind: "manage" }, { removeOnComplete: 1000 }).then(() => undefined);
+  // Position management runs on its own: the slower chain work (finding user-opened positions, the per-position
+  // transaction ledger) used to run in the same tick, and with a busy leader the ledger alone could hold the
+  // next management turn for minutes, leaving a fresh copy unread (no value, no bins, no TP/SL).
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      // Live only: find positions the user opened themselves in the bot wallet (~every 2 min).
-      if (!dryRun && ticks++ % Math.max(1, Math.round(120_000 / TICK_MS)) === 0) {
-        await discoverManual(db, builder, log, notifyFn).catch((err) => log.warn({ err: (err as Error).message }, "discovery failed"));
-      }
       moved = await manageAll(
         db,
         builder,
@@ -124,8 +122,6 @@ await runService("manager", async ({ config, log }) => {
         management,
         BigInt(config.COMPOUND_MIN_LAMPORTS),
       );
-      // Live: each position's real in / out / fees from its own transactions (portfolio numbers).
-      if (!dryRun) await syncLedgers(db, rpc, builder, log).catch((err) => log.warn({ err: (err as Error).message }, "ledger sync failed"));
     } catch (err) {
       log.error({ err: (err as Error).message }, "tick failed");
     } finally {
@@ -137,6 +133,25 @@ await runService("manager", async ({ config, log }) => {
     if (!stopped) timer = setTimeout(() => void loop(), moved ? FAST_TICK_MS : TICK_MS);
   };
   void loop();
+  /** A background job that never overlaps itself and never delays management. */
+  const background = (name: string, everyMs: number, firstMs: number, run: () => Promise<unknown>) => {
+    let t: NodeJS.Timeout | null = null;
+    const go = async () => {
+      const started = Date.now();
+      await run().catch((err) => log.warn({ err: (err as Error).message }, `${name} failed`));
+      if (Date.now() - started > 60_000) log.warn({ ms: Date.now() - started }, `${name} slow`);
+      if (!stopped) t = setTimeout(() => void go(), everyMs);
+    };
+    t = setTimeout(() => void go(), firstMs);
+    return () => t && clearTimeout(t);
+  };
+  const bgStops: Array<() => void> = [];
+  if (!dryRun) {
+    // Live only: find positions the user opened themselves in the bot wallet (~every 2 min).
+    bgStops.push(background("discovery", 120_000, 5_000, () => discoverManual(db, builder, log, notifyFn)));
+    // Each position's real in / out / fees from its own transactions (portfolio numbers).
+    bgStops.push(background("ledger sync", 30_000, 15_000, () => syncLedgers(db, rpc, builder, log)));
+  }
 
   // Smart LP index (market data for the removed Smart LP / Discover pages). Off by default since the pages
   // were removed (user, 15 Dec 2026): it spends RPC on getProgramAccounts. SMART_LP_INTERVAL_MS > 0 turns it on.
@@ -148,7 +163,7 @@ await runService("manager", async ({ config, log }) => {
   await ping();
   return {
     checks: { postgres: ping, redis: async () => void (await connection.ping()) },
-    cleanups: [() => { stopped = true; if (timer) clearTimeout(timer); }, () => smartTimer && clearInterval(smartTimer), () => close(), async () => void (await connection.quit()), () => notifications.close(), () => management.close(), () => opens.close()],
+    cleanups: [() => { stopped = true; if (timer) clearTimeout(timer); bgStops.forEach((f) => f()); }, () => smartTimer && clearInterval(smartTimer), () => close(), async () => void (await connection.quit()), () => notifications.close(), () => management.close(), () => opens.close()],
   };
 });
 
