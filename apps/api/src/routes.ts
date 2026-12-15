@@ -8,7 +8,7 @@ import { LoginGuard, NonceStore, SESSION_TTL_MS, allowedOrigin, loginMessage, si
 import { CopySettingsDto, fromRow, hardStopDeepEnough, toRow } from "./settings.js";
 import { Insights } from "./insights.js";
 import { registerPortfolio } from "./portfolio.js";
-import { copyStats } from "./portfolioMath.js";
+import { copyStats, rowMetrics } from "./portfolioMath.js";
 import { registerWallets } from "./wallets.js";
 import { registerPools } from "./pools.js";
 import { registerDiscover } from "./discover.js";
@@ -304,23 +304,31 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
     const { range } = z.object({ range: z.enum(["7D", "1M", "3M", "1Y", "YTD", "ALL"]).default("1M") }).parse(req.query);
     const since = rangeStart(range);
     const uid = req.userId!;
-    const per = await db
-      .select({
-        leaderId: schema.positions.leaderId,
-        label: sql<string>`coalesce(${schema.leaders.label}, 'manuel')`,
-        opened: sql<number>`count(*)::int`,
-        open: sql<number>`count(*) filter (where ${schema.positions.state} = 'ACTIVE')::int`,
-        deposited: sql<string>`coalesce(sum(${schema.positions.depositedSol}), 0)`,
-        pnl: sql<string>`coalesce(sum(coalesce(${schema.positions.currentValueSol}, 0) - ${schema.positions.depositedSol}::numeric / 1e9) filter (where ${schema.positions.depositedSol} > 0 and ${schema.positions.currentValueSol} is not null), 0)`,
-      })
+    // Positions in the mode the stack runs in (a dry-run mirror is not a trade), PnL the Portfolio way.
+    const dry = config.mode !== "live";
+    const rows = await db
+      .select({ p: schema.positions, label: schema.leaders.label })
       .from(schema.positions)
       .leftJoin(schema.leaders, eq(schema.leaders.id, schema.positions.leaderId))
-      .where(and(eq(schema.positions.userId, uid), gte(schema.positions.createdAt, since)))
-      .groupBy(schema.positions.leaderId, schema.leaders.label);
+      .where(and(eq(schema.positions.userId, uid), eq(schema.positions.dryRun, dry), gte(schema.positions.createdAt, since)));
+    const perMap = new Map<string, { leaderId: string | null; label: string; opened: number; open: number; deposited: number; pnl: number }>();
+    const now = new Date();
+    for (const { p, label } of rows) {
+      const k = p.leaderId ?? "manual";
+      const w = perMap.get(k) ?? { leaderId: p.leaderId, label: label ?? "manuel", opened: 0, open: 0, deposited: 0, pnl: 0 };
+      const m = rowMetrics(p, now);
+      if (p.state === "CLOSED" && m.invested <= 0) continue; // never funded: not a trade
+      w.opened++;
+      if (p.state === "ACTIVE") w.open++;
+      w.deposited += m.invested;
+      if (m.pnl !== null) w.pnl += m.pnl;
+      perMap.set(k, w);
+    }
+    const per = [...perMap.values()];
     const fees = await db
       .select({ total: sql<string>`coalesce(sum(${schema.txs.feeLamports}), 0)` })
       .from(schema.txs)
-      .where(and(eq(schema.txs.userId, uid), gte(schema.txs.createdAt, since)));
+      .where(and(eq(schema.txs.userId, uid), eq(schema.txs.dryRun, dry), gte(schema.txs.createdAt, since)));
     // Last snapshot per position per day, then summed per wallet (not every 5-minute sample).
     const seriesRows = await db.execute<{ day: string; leader_id: string | null; pnl: string }>(sql`
       select day, leader_id, sum(value_sol - deposited_sol) as pnl
@@ -330,13 +338,13 @@ export function registerRoutes(app: FastifyInstance<any, any, any, any>, db: Db,
           p.leader_id, s.value_sol, p.deposited_sol
         from ${schema.pnlSnapshots} s
         join ${schema.positions} p on p.id = s.position_id
-        where s.user_id = ${uid} and s.taken_at >= ${since.toISOString()}::timestamptz
+        where s.user_id = ${uid} and p.dry_run = ${dry} and s.taken_at >= ${since.toISOString()}::timestamptz
         order by s.position_id, date_trunc('day', s.taken_at), s.taken_at desc
       ) last_per_day
       group by day, leader_id
       order by day`);
     const series = (seriesRows as unknown as Array<{ day: string; leader_id: string | null; pnl: string }>).map((r) => ({ day: r.day, leaderId: r.leader_id, value: r.pnl }));
-    const wallets = per.map((p) => ({ leaderId: p.leaderId, label: p.label, opened: p.opened, open: p.open, depositedSol: Number(p.deposited) / 1e9, pnlSol: Number(p.pnl) }));
+    const wallets = per.map((p) => ({ leaderId: p.leaderId, label: p.label, opened: p.opened, open: p.open, depositedSol: p.deposited, pnlSol: p.pnl }));
     return {
       range,
       totals: {
