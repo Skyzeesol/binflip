@@ -157,6 +157,7 @@ export interface PfPosition {
     sellStyle: "above_price" | "ladder" | "stack_to_entry" | "stretch_past_entry";
     reshapeBins: number;
     compoundMinutes: number | null;
+    accumulateFees: boolean;
     arMode: "off" | "up" | "down" | "both";
     arBufferBins: number;
     arCooldownMinutes: number;

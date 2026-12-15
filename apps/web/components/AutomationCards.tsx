@@ -18,6 +18,8 @@ export interface AutoConfig {
   sellStyle: SellStyle;
   reshapeBins: number;
   compoundMinutes: number | null;
+  /** Fees are claimed and sold to SOL into the wallet (Auto-accumulate) instead of compounded. Same interval. */
+  accumulateFees: boolean;
   arMode: ArMode;
   arBufferBins: number;
   arCooldownMinutes: number;
@@ -61,7 +63,7 @@ const CARDS: CardDef[] = [
     code: "MG",
     name: "Management mode",
     group: "management",
-    desc: "Pozisyonun hangi stratejiyle yönetileceği. Staged Flip: fiyat eşik kadar düşünce token'a dönen kısım fiyatın üstüne taşınır, fiyat geri gelince SOL tekrar alta konur. Kapalı = sadece izlenir (Mirror only).",
+    desc: "Pozisyonun hangi stratejiyle yönetileceği. Staged Flip: fiyat eşik kadar düşünce token'a dönen kısım fiyatın üstüne taşınır, fiyat geri gelince SOL tekrar alta konur. Bottom Flip: aralığın tamamı token olunca hepsi fiyatın üstüne konur. Kapalı = sadece izlenir (Mirror only).",
     on: (v) => v.mode !== "mirror",
     toggle: (_v, on) => ({ mode: on ? "staged_flip" : "mirror" }),
     summary: (v) => `${MODE_TR[v.mode]}${v.mode === "staged_flip" || v.mode === "bottom_flip" ? ` · %${v.flipThresholdPct}` : v.mode === "precision_hybrid" ? ` · ${v.reshapeBins} bin` : ""}`,
@@ -87,14 +89,24 @@ const CARDS: CardDef[] = [
             </label>
           </>
         )}
-        {v.mode === "precision_hybrid" && (
-          <label className="field">
-            Reshape bins
-            <input type="number" min={1} max={51} value={v.reshapeBins} onChange={(e) => set({ reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} />
-            <span className="hint">Fiyat bu kadar bin kayınca likidite aynı aralıkta yeni fiyatın etrafına yeniden dağıtılır.</span>
-          </label>
-        )}
+        {v.mode === "precision_hybrid" && <div className="hint">Precision Hybrid seçili: ayarı RL (Reshape liquidity) kartında.</div>}
       </>
+    ),
+  },
+  {
+    code: "RL",
+    name: "Reshape liquidity",
+    group: "management",
+    desc: "Aralık sabit kalır; fiyat belirli sayıda bin kayınca likidite yeni fiyatın etrafına %50 Spot + %50 Bid-Ask olarak yeniden dağıtılır (Precision Hybrid). Açıkken flip yapılmaz; ikisi aynı anda çalışmaz.",
+    on: (v) => v.mode === "precision_hybrid",
+    toggle: (_v, on) => ({ mode: on ? "precision_hybrid" : "staged_flip" }),
+    summary: (v) => (v.mode === "precision_hybrid" ? `${v.reshapeBins} bin` : ""),
+    body: (v, set) => (
+      <label className="field">
+        Allowed bin movement
+        <input type="number" min={1} max={51} value={v.reshapeBins} onChange={(e) => set({ reshapeBins: Math.min(51, Math.max(1, Math.round(Number(e.target.value) || 12))) })} />
+        <span className="hint">Fiyat son şekillendirmeden bu kadar bin kayınca yeniden dağıtılır (1–51).</span>
+      </label>
     ),
   },
   {
@@ -133,10 +145,25 @@ const CARDS: CardDef[] = [
     code: "AC",
     name: "Auto-compound",
     group: "management",
-    desc: "Biriken fee'ler bu aralıkla claim edilip pozisyona geri eklenir. Fee'ler işlem ücretine değmeyecek kadar azsa beklenir.",
-    on: (v) => v.compoundMinutes !== null,
-    toggle: (_v, on) => ({ compoundMinutes: on ? 60 : null }),
+    desc: "Biriken fee'ler bu aralıkla claim edilip pozisyona geri eklenir. Fee'ler işlem ücretine değmeyecek kadar azsa beklenir. Auto-accumulate ile aynı anda açık olamaz.",
+    on: (v) => v.compoundMinutes !== null && !v.accumulateFees,
+    toggle: (v, on) => (on ? { compoundMinutes: v.compoundMinutes ?? 60, accumulateFees: false } : { compoundMinutes: null }),
     summary: (v) => (v.compoundMinutes === null ? "" : `${v.compoundMinutes} dk`),
+    body: (v, set) => (
+      <label className="field">
+        Interval (dk)
+        <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
+      </label>
+    ),
+  },
+  {
+    code: "AA",
+    name: "Auto-accumulate Fees",
+    group: "management",
+    desc: "Biriken fee'ler bu aralıkla claim edilir, token fee'leri SOL'e satılır ve SOL bot cüzdanında birikir (pozisyona eklenmez). Auto-compound ile aynı anda açık olamaz.",
+    on: (v) => v.compoundMinutes !== null && v.accumulateFees,
+    toggle: (v, on) => (on ? { compoundMinutes: v.compoundMinutes ?? 60, accumulateFees: true } : { compoundMinutes: null, accumulateFees: false }),
+    summary: (v) => (v.compoundMinutes === null ? "" : `${v.compoundMinutes} dk · SOL`),
     body: (v, set) => (
       <label className="field">
         Interval (dk)

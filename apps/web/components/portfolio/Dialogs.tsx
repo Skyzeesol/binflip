@@ -223,6 +223,7 @@ export function ExitsDialog({ p, onClose, onDone }: { p: PfPosition; onClose: ()
     sellStyle: c?.sellStyle ?? "above_price",
     reshapeBins: c?.reshapeBins ?? 12,
     compoundMinutes: c?.compoundMinutes ?? null,
+    accumulateFees: c?.accumulateFees ?? false,
     arMode: c?.arMode ?? "off",
     arBufferBins: c?.arBufferBins ?? 0,
     arCooldownMinutes: c?.arCooldownMinutes ?? 0,
@@ -245,7 +246,7 @@ export function ExitsDialog({ p, onClose, onDone }: { p: PfPosition; onClose: ()
     try {
       await put(`/v1/portfolio/positions/${p.id}/exits`, { takeProfitPct: v.takeProfitPct, stopLossPct: v.stopLossPct, trailingPct: v.trailingStopPct, slBouncePct: v.slBouncePct, hardStopPct: v.hardStopPct, oorAboveMinutes: v.oorAboveMinutes, ...(p.autoReopen ? { autoReopenLeft: Math.max(0, Math.round(Number(reopen) || 0)) } : {}) });
       if (editable) {
-        await put(`/v1/portfolio/positions/${p.id}/config`, { mode: v.mode, flipThresholdPct: v.flipThresholdPct, sellStyle: v.sellStyle, reshapeBins: v.reshapeBins, compoundMinutes: v.compoundMinutes, arMode: v.arMode, arBufferBins: v.arBufferBins, arCooldownMinutes: v.arCooldownMinutes, arShape: v.arShape });
+        await put(`/v1/portfolio/positions/${p.id}/config`, { mode: v.mode, flipThresholdPct: v.flipThresholdPct, sellStyle: v.sellStyle, reshapeBins: v.reshapeBins, compoundMinutes: v.compoundMinutes, accumulateFees: v.accumulateFees, arMode: v.arMode, arBufferBins: v.arBufferBins, arCooldownMinutes: v.arCooldownMinutes, arShape: v.arShape });
       }
       onDone("Ayarlar kaydedildi.");
     } catch (e) {

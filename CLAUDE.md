@@ -726,3 +726,9 @@ Kullanıcı: ayarlar başka bir LP aracının "Configure" ekranı gibi tek tip o
   - Manager/executor "kendi ayarı" (`own`) = lideri olmayan panel/telegram/manual pozisyonları.
 - Doğrulanmadı: canlı AR mainnet simülasyonu. Parçaları (çek + kapat, boş açılış, ekleme) daha önce ayrı ayrı simüle edildi; uçtan uca zincirde denenmedi.
 - Copy LP diyaloğuna AR eklenmedi (kopyalarda yönetim lider ayarından).
+- **Ek (kullanıcı: "HawkFi'deki özelliklerin hepsini tek yerde birleştir"):**
+  - Kartlara **RL Reshape liquidity** eklendi. Precision Hybrid modunu açar; Allowed bin movement 1–51.
+  - **AA Auto-accumulate Fees** eklendi: fee'ler claim edilip SOL'e satılır ve cüzdanda birikir. Bu, mevcut `fee_mode = 'sell'` davranışıdır. AC ile aynı anda açık olmaz; ikisi aynı aralığı kullanır.
+  - Kendi pozisyon ayarlarında AA `management_params.feeAccumulate` olarak tutulur. Yönetime alınan pozisyona `fee_mode` olarak geçer.
+  - Kart sırası: MG, RL, AR, AC, AA, TP, SL, TS, OR.
+  - **Eksik:** HawkFi'nin "AA:AC Fee Split" (fee'nin bir kısmını compound, kalanını biriktirme) kartı yok, executor desteği gerekir. HawkFi'nin Swapped AR'ı ve Fixed Schedule AR'ı da yok.

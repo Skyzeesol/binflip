@@ -14,6 +14,7 @@ interface Manual {
   flipThresholdPct: number;
   sellStyle?: SellStyle;
   reshapeBins: number;
+  accumulateFees?: boolean;
   arMode?: AutoConfig["arMode"];
   arBufferBins?: number;
   arCooldownMinutes?: number;
@@ -182,6 +183,7 @@ export default function SettingsPage() {
                 sellStyle: manual.sellStyle ?? "above_price",
                 reshapeBins: manual.reshapeBins ?? 12,
                 compoundMinutes: manual.compoundMinutes,
+                accumulateFees: manual.accumulateFees ?? false,
                 arMode: manual.arMode ?? "off",
                 arBufferBins: manual.arBufferBins ?? 0,
                 arCooldownMinutes: manual.arCooldownMinutes ?? 0,

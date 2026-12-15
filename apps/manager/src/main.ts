@@ -547,6 +547,8 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
           // Settings are copied at adoption (like a copy's TP/SL); each position is then edited on its own.
           origin: "manual",
           compoundMinutes: m?.compoundIntervalMinutes ?? null,
+          // AA (claim + sell to SOL) instead of AC when chosen in Manage Manual Position.
+          feeMode: (m?.managementParams as { feeAccumulate?: boolean } | null | undefined)?.feeAccumulate ? "sell" : null,
           lowerBinId: p.lower,
           upperBinId: p.upper,
           entryActiveBinId: info.activeBinId,

@@ -342,6 +342,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     sellStyle: z.enum(["above_price", "ladder", "stack_to_entry", "stretch_past_entry"]),
     reshapeBins: z.number().int().min(1).max(51),
     compoundMinutes: z.number().int().min(5).max(10_080).nullable(),
+    accumulateFees: z.boolean().default(false),
     arMode: z.enum(["off", "up", "down", "both"]),
     arBufferBins: z.number().int().min(0).max(100),
     arCooldownMinutes: z.number().min(0).max(1440),
@@ -360,8 +361,8 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
         managementMode: c.mode,
         managementParams: { ...((pos.managementParams as Record<string, unknown> | null) ?? {}), ...configParams(c) },
         compoundMinutes: c.compoundMinutes,
-        // "hold" would ignore the interval; "sell" keeps selling fees at that interval.
-        feeMode: pos.feeMode === "sell" ? "sell" : c.compoundMinutes ? "compound" : "hold",
+        // compound = AC, sell = AA (claim + sell to SOL in the wallet), hold = neither.
+        feeMode: c.compoundMinutes ? (c.accumulateFees ? "sell" : "compound") : "hold",
         // An adopted position that followed Settings → Manage Manual Position now has its own rules.
         origin: pos.origin ?? "manual",
       })
@@ -523,6 +524,7 @@ export function configView(p: { managementMode: string; managementParams: unknow
     sellStyle: f.sellStyle,
     reshapeBins: f.reshapeBins,
     compoundMinutes: p.feeMode === "hold" ? null : p.compoundMinutes,
+    accumulateFees: p.feeMode === "sell",
     arMode: f.ar.mode,
     arBufferBins: f.ar.bufferBins,
     arCooldownMinutes: f.ar.cooldownMinutes,
