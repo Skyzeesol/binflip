@@ -515,6 +515,19 @@ export function startManagement(p: {
     const sendAll = async (built: BuiltTxs) => {
       for (const [i, tx] of built.txs.entries()) await sender.send(tx, built.extraSigners.get(i) ?? [], opts(onSignature));
     };
+    // Deposits: wider bin tolerance and rebuilt at the new price if the first tx failed on price movement
+    // (the claim already landed; a failed add would leave the fees in the wallet, unrecorded).
+    const sendSteps = async (built: BuiltTxs) => {
+      for (const [i, tx] of built.txs.entries()) {
+        try {
+          await sender.send(tx, built.extraSigners.get(i) ?? [], opts(onSignature));
+        } catch (err) {
+          throw new StepError(i, err);
+        }
+      }
+      return null;
+    };
+    const retryLog = (attempt: number) => log.info({ position: pos.id, attempt }, "compound deposit: price moved, rebuilding");
     const pool = pos.pool;
     const position = pos.ourPosition!;
     await sendAll(await builder.claim({ pool, position }));
@@ -522,32 +535,50 @@ export function startManagement(p: {
     const ranges = compoundRanges(chain.lower, chain.upper, activeId);
     const shape = "spot" as const; // HawkFi default: compounded fees spread evenly over the range
     const lines: string[] = [];
-    if (feeY > 0n && ranges.sol) {
-      await sendAll(await builder.add({ pool, position, lowerBinId: ranges.sol.from, upperBinId: ranges.sol.to, amountSol: feeY, strategy: shape, slippagePct: 1 }));
-      lines.push(`${(Number(feeY) / 1e9).toFixed(4)} SOL`);
-    }
-    if (feeX > 0n) {
-      const info = await builder.poolInfo(pool);
-      const tokenMint = info.mintY === WSOL_MINT ? info.mintX : info.mintY;
-      if (ranges.token) {
-        await sendAll(await builder.addToken({ pool, position, fromBinId: ranges.token.from, toBinId: ranges.token.to, amount: feeX, strategy: shape, slippagePct: 1 }));
-        lines.push("token fee'leri fiyatın üstüne");
-      } else {
-        await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool, amount: feeX.toString(), label });
-        lines.push("token fee'leri SOL'e çevrilmek üzere kuyrukta");
-      }
-    }
-    await db.update(schema.txs).set({ status: "confirmed", solDelta: -feeY, plan: { signatures: sigs, feeX: feeX.toString(), feeY: feeY.toString() } as never }).where(eq(schema.txs.id, t.id));
-    // Compounded fees are profit, not new capital: depositedSol stays, so PnL shows them as gain.
     const info = await builder.poolInfo(pool);
+    const tokenMint = info.mintY === WSOL_MINT ? info.mintX : info.mintY;
     const feesValue = Number(feeY) + Number(feeX) * Math.pow(1 + info.binStep / 10_000, activeId);
+    let solIn = false;
+    let tokenIn = false;
+    let failure: Error | null = null;
+    try {
+      if (feeY > 0n && ranges.sol) {
+        const sol = ranges.sol;
+        await sendRebuilding(() => builder.add({ pool, position, lowerBinId: sol.from, upperBinId: sol.to, amountSol: feeY, strategy: shape, slippagePct: DEPOSIT_SLIPPAGE_PCT }), sendSteps, retryLog);
+        solIn = true;
+        lines.push(`${(Number(feeY) / 1e9).toFixed(4)} SOL`);
+      }
+      if (feeX > 0n && ranges.token) {
+        const tok = ranges.token;
+        await sendRebuilding(() => builder.addToken({ pool, position, fromBinId: tok.from, toBinId: tok.to, amount: feeX, strategy: shape, slippagePct: DEPOSIT_SLIPPAGE_PCT }), sendSteps, retryLog);
+        tokenIn = true;
+        lines.push("token fee'leri fiyatın üstüne");
+      }
+    } catch (err) {
+      // The claim landed; the fees are in the wallet now. Record them as claimed (they count as profit) and
+      // sell the token part, instead of losing them from the books.
+      failure = err as Error;
+    }
+    if (feeX > 0n && !tokenIn) {
+      await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool, amount: feeX.toString(), label });
+      lines.push("token fee'leri SOL'e çevrilmek üzere kuyrukta");
+    }
+    await db
+      .update(schema.txs)
+      .set({ status: failure ? "failed" : "confirmed", ...(failure ? { reason: "compound_add_failed", error: failure.message.slice(0, 500) } : {}), solDelta: solIn ? -feeY : 0n, plan: { signatures: sigs, feeX: feeX.toString(), feeY: feeY.toString(), solIn, tokenIn } as never })
+      .where(eq(schema.txs.id, t.id));
+    // Compounded fees are profit, not new capital: depositedSol stays, so PnL shows them as gain.
     await addClaimed(pos.id, feesValue);
     // Token fees sold to SOL leave the position; only what went back in counts as compounded.
-    const compounded = (feeY > 0n && ranges.sol ? Number(feeY) : 0) + (feeX > 0n && ranges.token ? feesValue - Number(feeY) : 0);
+    const compounded = (solIn ? Number(feeY) : 0) + (tokenIn ? feesValue - Number(feeY) : 0);
     await db
       .update(schema.positions)
       .set({ lastCompoundAt: new Date(), compoundedFeeSol: sql`${schema.positions.compoundedFeeSol} + ${String(compounded / 1e9)}::numeric` })
       .where(eq(schema.positions.id, pos.id));
+    if (failure) {
+      await notify(pos.userId, `⚠️ ${label}: auto-compound'da fee'ler claim edildi ama pozisyona geri eklenemedi (${failure.message.slice(0, 120)}). SOL fee'leri cüzdanda, token fee'leri satış kuyruğunda; kârda sayılıyor.`);
+      return { compounded: false, claimedOnly: true };
+    }
     await notify(pos.userId, `[CANLI] ${label}: auto-compound (${lines.join(", ") || "sadece claim"}), ${sigs.length} işlem`);
     return { compounded: true };
   }
