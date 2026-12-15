@@ -1,7 +1,21 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { MODE_TR, SELL_STYLES, type SellStyle } from "@/lib/format";
+import { SELL_STYLES, type SellStyle } from "@/lib/format";
+
+/** Management mode card in Turkish (user request); the rest of the site keeps the English terms. */
+const MODE_TR_TR: Record<ManagementMode, string> = {
+  staged_flip: "Kademeli flip",
+  bottom_flip: "Dipte flip",
+  precision_hybrid: "Hassas hibrit (yeniden şekillendirme)",
+  mirror: "Sadece izle",
+};
+const SELL_STYLE_TR: Record<SellStyle, string> = {
+  above_price: "Fiyatın hemen üstü",
+  ladder: "Merdiven",
+  stack_to_entry: "Girişe kadar yay",
+  stretch_past_entry: "Girişin ötesine uzat",
+};
 import type { ManagementMode } from "@/lib/types";
 
 /**
@@ -61,35 +75,35 @@ const pct = (v: number | null) => (v === null ? "" : `%${v}`);
 const CARDS: CardDef[] = [
   {
     code: "MG",
-    name: "Management mode",
+    name: "Yönetim modu",
     group: "management",
-    desc: "Pozisyonun hangi stratejiyle yönetileceği. Staged Flip: fiyat eşik kadar düşünce token'a dönen kısım fiyatın üstüne taşınır, fiyat geri gelince SOL tekrar alta konur. Bottom Flip: aralığın tamamı token olunca hepsi fiyatın üstüne konur. Kapalı = sadece izlenir (Mirror only).",
+    desc: "Pozisyonun hangi stratejiyle yönetileceği. Kademeli flip: fiyat eşik kadar düşünce token'a dönen kısım fiyatın üstüne taşınır, fiyat geri gelince SOL tekrar alta konur. Dipte flip: aralığın tamamı token olunca hepsi fiyatın üstüne konur. Kapalı = sadece izlenir.",
     on: (v) => v.mode !== "mirror",
     toggle: (_v, on) => ({ mode: on ? "staged_flip" : "mirror" }),
-    summary: (v) => `${MODE_TR[v.mode]}${v.mode === "staged_flip" || v.mode === "bottom_flip" ? ` · %${v.flipThresholdPct}` : v.mode === "precision_hybrid" ? ` · ${v.reshapeBins} bin` : ""}`,
+    summary: (v) => `${MODE_TR_TR[v.mode]}${v.mode === "staged_flip" || v.mode === "bottom_flip" ? ` · %${v.flipThresholdPct}` : v.mode === "precision_hybrid" ? ` · ${v.reshapeBins} bin` : ""}`,
     body: (v, set) => (
       <>
         <label className="field">
-          Mode
+          Mod
           <select value={v.mode} onChange={(e) => set({ mode: e.target.value as ManagementMode })}>
-            {(["staged_flip", "bottom_flip", "precision_hybrid", "mirror"] as const).map((x) => <option key={x} value={x}>{MODE_TR[x]}</option>)}
+            {(["staged_flip", "bottom_flip", "precision_hybrid", "mirror"] as const).map((x) => <option key={x} value={x}>{MODE_TR_TR[x]}</option>)}
           </select>
         </label>
         {(v.mode === "staged_flip" || v.mode === "bottom_flip") && (
           <>
             <label className="field">
-              Flip threshold (%)
+              Flip eşiği (%)
               <input type="number" min={1} max={90} step="0.5" value={v.flipThresholdPct} onChange={(e) => set({ flipThresholdPct: Number(e.target.value) || 10 })} />
               <span className="hint">Fiyat girişten (ya da son flip'ten) bu kadar düşünce flip yapılır.</span>
             </label>
             <label className="field">
-              Sell style
-              <select value={v.sellStyle} onChange={(e) => set({ sellStyle: e.target.value as SellStyle })}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+              Satış stili
+              <select value={v.sellStyle} onChange={(e) => set({ sellStyle: e.target.value as SellStyle })}>{SELL_STYLES.map((x) => <option key={x.id} value={x.id}>{SELL_STYLE_TR[x.id]}</option>)}</select>
               <span className="hint">{SELL_STYLES.find((x) => x.id === v.sellStyle)?.hint}</span>
             </label>
           </>
         )}
-        {v.mode === "precision_hybrid" && <div className="hint">Precision Hybrid seçili: ayarı RL (Reshape liquidity) kartında.</div>}
+        {v.mode === "precision_hybrid" && <div className="hint">Hassas hibrit seçili: ayarı RL (Reshape liquidity) kartında.</div>}
       </>
     ),
   },
