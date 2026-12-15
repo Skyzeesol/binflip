@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, patch, post } from "@/lib/api";
-import { AutomationCards, MODE_TR_TR, SELL_STYLE_TR, SettingCard, type AutoConfig } from "@/components/AutomationCards";
+import { AutomationCards, MODE_TR_TR, Rec, SELL_STYLE_TR, SettingCard, type AutoConfig } from "@/components/AutomationCards";
 import type { CopySettings, Leader, Strategy } from "@/lib/types";
 
 /** LP Agent's defaults for a new copy, plus ours for step 6. */
@@ -166,11 +166,13 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
                         )}
                         {ins?.suggestedPct != null && ins.suggestedPct <= 1 ? " Lider senden çok büyük: işlem başı üst sınır koyman önerilir." : ""}
                       </span>
+                      <Rec v={ins?.suggestedPct != null ? `%${ins.suggestedPct.toFixed(2)}` : "net varlık oranı"}>Lider cüzdanının büyüklüğüne göre aynı riski alırsın; liderin %100'ü küçük cüzdanı tek pozisyonda boşaltabilir.</Rec>
                     </label>
                   ) : (
                     <label className="field">
                       Pozisyon başına SOL
-                      <input type="number" min={0} step="0.01" value={str(s.sizing.fixedSol)} onChange={(e) => set("sizing", { fixedSol: num(e.target.value) })} />
+                      <input type="number" min={0} step="0.01" placeholder="önerilen 0,2" value={str(s.sizing.fixedSol)} onChange={(e) => set("sizing", { fixedSol: num(e.target.value) })} />
+                      <Rec v="0,2–0,5 SOL">Her kopya swap ve ağ ücreti öder; çok küçük tutarda bu masraf fee kazancını geçer.</Rec>
                     </label>
                   )}
                 </SettingCard>
@@ -178,12 +180,14 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
                   <label className="field">
                     En fazla (SOL)
                     <input type="number" min={0.01} step="0.01" value={str(s.sizing.maxPerTxSol)} onChange={(e) => set("sizing", { maxPerTxSol: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
+                    <Rec v="bakiyenin ~%20'si">Liderin büyük bir açılışı cüzdanı tek pozisyonda boşaltmaz.</Rec>
                   </label>
                 </SettingCard>
                 <SettingCard code="PS" name="Pozisyon başı üst sınır" on={s.sizing.maxPerPositionSol !== null} onToggle={(on) => set("sizing", { maxPerPositionSol: on ? 1 : null })} summary={`${s.sizing.maxPerPositionSol} SOL`} desc="Bir kopyaya toplamda yatırılabilecek en fazla SOL." open={open === "PS"} onOpen={(o) => setOpen(o ? "PS" : null)}>
                   <label className="field">
                     En fazla (SOL)
                     <input type="number" min={0.01} step="0.01" value={str(s.sizing.maxPerPositionSol)} onChange={(e) => set("sizing", { maxPerPositionSol: Number(e.target.value) > 0 ? Number(e.target.value) : null })} />
+                    <Rec v="işlem başı sınırın ~2 katı">Lider sonradan ekleme yapsa da tek pozisyondaki risk sınırlı kalır.</Rec>
                   </label>
                 </SettingCard>
               </div>
@@ -223,10 +227,12 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
                   <label className="field">
                     Tutma süresi
                     <select value={s.protection.strHoldSeconds} onChange={(e) => set("protection", { strHoldSeconds: Number(e.target.value) })}>{[30, 60, 120, 300].map((v) => <option key={v} value={v}>{v < 60 ? `${v} sn` : `${v / 60} dk`}</option>)}</select>
+                    <Rec v="1 dk">LP Agent varsayılanı; geri eklemelerin çoğu ilk dakikada oluyor.</Rec>
                   </label>
                   <label className="field">
                     Fiyat düşerse hemen sat (%)
                     <input type="number" min={0.5} max={50} step="0.5" value={s.protection.strSellOnDropPct} onChange={(e) => set("protection", { strSellOnDropPct: Number(e.target.value) })} />
+                    <Rec v="%5">LP Agent varsayılanı; tutulan token'ın zararı küçük kalır.</Rec>
                   </label>
                 </SettingCard>
               </div>

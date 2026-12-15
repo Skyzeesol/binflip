@@ -634,6 +634,8 @@ sub.zeros { font-size: 0.7em; vertical-align: -0.25em; }
 .ac-body { margin: 10px 0 2px 36px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 .ac-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; align-items: start; }
 .ac-fields:disabled { opacity: 0.55; }
+.hint.rec { color: var(--text); opacity: 0.8; }
+.hint.rec b { color: var(--pos); font-weight: 600; }
 .ac-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
 .ac-foot .btn-primary { flex: 1; max-width: 320px; }
 @media (max-width: 600px) {
