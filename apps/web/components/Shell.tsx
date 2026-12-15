@@ -16,10 +16,9 @@ const NAV: Array<{ group: string | null; items: NavItem[] }> = [
       { href: "/", label: "Overview", icon: "home", tab: "Home" },
       { href: "/portfolio", label: "Portfolio", icon: "wallet", tab: "Portfolio" },
       { href: "/copy", label: "Copy LP", icon: "copy", tab: "Copy" },
-      { href: "/pools", label: "Pools", icon: "pools", tab: "Pools" },
     ],
   },
-  { group: null, items: [{ href: "/settings", label: "Settings", icon: "gear" }] },
+  { group: null, items: [{ href: "/settings", label: "Settings", icon: "gear", tab: "Settings" }] },
 ];
 const ALL = NAV.flatMap((g) => g.items);
 // Mobile bottom bar: the four daily pages + "More" (Settings, emergency stop).

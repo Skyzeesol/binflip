@@ -100,9 +100,6 @@ export default function OverviewPage() {
           <div className="sub">Botun durumu, dikkat isteyenler ve son hareketler. 30 sn&apos;de bir yenilenir.</div>
         </div>
         <div className="spacer" />
-        <Link className="btn btn-sm" href="/pools" lang="en">
-          + New position
-        </Link>
         <Link className="btn btn-sm btn-primary" href="/copy" lang="en">
           Copy a wallet
         </Link>
@@ -224,7 +221,7 @@ export default function OverviewPage() {
           <Skeleton rows={3} />
         ) : open.length === 0 ? (
           <div className="empty">
-            Açık pozisyon yok. <Link className="link" href="/pools">Havuzlardan</Link> açabilir ya da bir cüzdanı <Link className="link" href="/copy">kopyalayabilirsiniz</Link>.
+            Açık pozisyon yok. Telegram'dan açabilir ya da bir cüzdanı <Link className="link" href="/copy">kopyalayabilirsiniz</Link>.
           </div>
         ) : (
           <div className="pos-list" lang="en">
