@@ -25,6 +25,11 @@ export function PairCell({ p }: { p: PfPosition }) {
             {p.source === "auto" ? "⚙ Auto" : "✎ Manual"}
           </span>
           {p.dryRun && <span className="src src-dry">dry run</span>}
+          {p.leftover && (
+            <span className="src src-dry" title="Kayıtlarımızda kapalı ama zincirde hâlâ açık (rent ve claim edilmemiş fee içerebilir). ⋮ → Zap out ile kapatılır.">
+              {p.leftoverClosing ? "Kapatılıyor…" : "Zincirde açık kaldı"}
+            </span>
+          )}
           {p.token?.holders !== null && p.token?.holders !== undefined && p.token.holders < 100 && <span className="warn-ico" title={`Çok az holder: ${p.token.holders}`}>⚠</span>}
         </div>
         <div className="pair-sub">
@@ -197,9 +202,11 @@ export function OpenPositions({ list, actions }: { list: PfPosition[]; actions: 
                     <td className={`num ${tone(p.dpr)}`}><Pct v={p.dpr} /></td>
                     <td style={{ minWidth: 190 }}><RangeBar p={p} mode={rangeMode} /></td>
                     <td>
+                      {p.leftover ? <span className="muted">—</span> : (
                       <button className="exits-badge" onClick={(e) => (e.stopPropagation(), actions.exits(p))}>
                         {p.exits.takeProfitPct || p.exits.stopLossPct ? `TP ${p.exits.takeProfitPct ?? "—"}% · SL ${p.exits.stopLossPct ?? "—"}%` : "Set"}
                       </button>
+                      )}
                       {p.exits.slArmedLowPct != null && <div className="small neg" title="Stop after bounce kuruldu: dipten tepki bekleniyor">SL armed · dip %{p.exits.slArmedLowPct.toFixed(1)}</div>}
                       {p.autoReopen && p.autoReopen.left > 0 && <div className="small muted" title="Kâr/nötr çıkıştan sonra aynı havuzda yeniden açılır">AUTO ×{p.autoReopen.left}</div>}
                     </td>

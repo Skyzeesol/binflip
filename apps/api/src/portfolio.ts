@@ -90,7 +90,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     };
   }
 
-  async function rows(userId: string, where: ReturnType<typeof and> | undefined) {
+  async function rows(userId: string, where: ReturnType<typeof and> | undefined, keepEmpty = false) {
     const all = await db
       .select({ p: schema.positions, label: schema.leaders.label })
       .from(schema.positions)
@@ -99,7 +99,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       .orderBy(desc(schema.positions.createdAt));
     await fillMints(all.map(({ p }) => p));
     // Closed without ever holding liquidity on chain (unfunded / failed open): not a position (LP Agent lists none).
-    return all.filter(({ p }) => !(p.state === "CLOSED" && ledgerOf(p)?.in === 0));
+    return keepEmpty ? all : all.filter(({ p }) => !(p.state === "CLOSED" && ledgerOf(p)?.in === 0));
   }
 
   /**
@@ -232,14 +232,75 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     let out = list.slice(0, q.limit).map(({ p, label }) => view(p, label, tok));
     if (q.minPnl !== undefined) out = out.filter((v) => v.pnl !== null && v.pnl >= q.minPnl!);
     if (q.maxPnl !== undefined) out = out.filter((v) => v.pnl !== null && v.pnl <= q.maxPnl!);
+    // Recorded CLOSED but the account is still on chain (a close that didn't land, an interrupted bot open):
+    // LP Agent lists these as open, so we do too, flagged, with Zap out (claim + close) as their only action.
+    const lo = await leftovers(req.userId!).catch(() => [] as Leftover[]);
+    const loIds = new Set(lo.map((l) => l.row.p.id));
+    if (q.status === "closed") out = out.filter((v) => !loIds.has(v.id));
+    else if ((q.protocol === "all" || q.protocol === "dlmm") && (q.source === "all" || q.source === "manual" || lo.some((l) => l.row.p.leaderId))) {
+      const shown = lo.filter((l) => (!q.pool || l.row.p.pool === q.pool) && (q.source === "all" || (q.source === "auto") === (l.row.p.leaderId !== null)));
+      const ltok = await tokenMap(shown.flatMap(({ row: { p } }) => [p.mintX, p.mintY].filter((m): m is string => !!m && m !== WSOL_MINT)));
+      for (const t of ltok) tok.set(...t);
+      out = [...out, ...shown.map(({ row: { p, label }, value, fee, closing }) => ({
+        ...view(p, label, tok),
+        // Its realized PnL is already in Historical (recorded close): here only what is still in the account.
+        invested: 0,
+        pnl: null,
+        pnlPct: null,
+        dpr: null,
+        feePct: null,
+        value,
+        unclaimedFee: fee,
+        totalFee: fee ?? 0,
+        leftover: true,
+        leftoverClosing: closing,
+      }))];
+      list = [...list, ...shown.map((l) => l.row)];
+    }
     const pools = [...new Map(list.map(({ p }) => [p.pool, { pool: p.pool, token: view(p, null, tok).token?.symbol ?? null }])).values()];
     return { positions: out, pools };
   });
 
+  type Leftover = { row: { p: Pos; label: string | null }; value: number | null; fee: number | null; closing: boolean };
+  /**
+   * Live DLMM rows recorded CLOSED whose position account is still open on chain (Meteora's wallet portfolio,
+   * the list LP Agent shows). Value/fees come from Meteora's per-pool totals when the pool holds only that position.
+   */
+  async function leftovers(userId: string): Promise<Leftover[]> {
+    if (config.mode !== "live") return [];
+    const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, userId));
+    if (!w) return [];
+    const r = (await meteora.walletOpen(w.publicKey)) as { pools?: Array<Record<string, unknown>> };
+    const onChain = new Map<string, { value: number | null; fee: number | null }>();
+    for (const pool of r.pools ?? []) {
+      const list = Array.isArray(pool.listPositions) ? (pool.listPositions as string[]) : [];
+      const single = list.length === 1;
+      for (const a of list) onChain.set(a, single ? { value: num(pool.balancesSol) + num(pool.unclaimedFeesSol), fee: num(pool.unclaimedFeesSol) } : { value: null, fee: null });
+    }
+    if (!onChain.size) return [];
+    const found = await db
+      .select({ p: schema.positions, label: schema.leaders.label })
+      .from(schema.positions)
+      .leftJoin(schema.leaders, eq(schema.leaders.id, schema.positions.leaderId))
+      .where(and(eq(schema.positions.userId, userId), eq(schema.positions.state, "CLOSED"), eq(schema.positions.dryRun, false), eq(schema.positions.protocol, "dlmm"), inArray(schema.positions.ourPosition, [...onChain.keys()])));
+    if (!found.length) return [];
+    await fillMints(found.map(({ p }) => p));
+    const pending = await db
+      .select({ positionId: schema.txs.positionId })
+      .from(schema.txs)
+      .where(and(inArray(schema.txs.positionId, found.map(({ p }) => p.id)), eq(schema.txs.reason, "leftover_cleanup"), inArray(schema.txs.status, ["planned", "submitted"])));
+    const closing = new Set(pending.map((t) => t.positionId));
+    // One row per account (an address could in theory be on two rows): the newest.
+    const byAddr = new Map<string, (typeof found)[number]>();
+    for (const f of found.sort((a, b) => a.p.createdAt.getTime() - b.p.createdAt.getTime())) byAddr.set(f.p.ourPosition!, f);
+    return [...byAddr.values()].map((row) => ({ row, ...onChain.get(row.p.ourPosition!)!, closing: closing.has(row.p.id) }));
+  }
+
   // ── Position details: numbers, bins, history, logs ─────────────────────
   app.get("/v1/portfolio/positions/:id", async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const [r] = await rows(req.userId!, eq(schema.positions.id, id));
+    // keepEmpty: a leftover that never held liquidity (interrupted open) still has a detail page.
+    const [r] = await rows(req.userId!, eq(schema.positions.id, id), true);
     if (!r) return reply.code(404).send({ error: "pozisyon bulunamadı" });
     const tok = await tokenMap([r.p.mintX, r.p.mintY].filter((m): m is string => !!m && m !== WSOL_MINT));
     const txs = await db.select().from(schema.txs).where(eq(schema.txs.positionId, id)).orderBy(asc(schema.txs.createdAt));
@@ -287,6 +348,30 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     const a = Action.parse(req.body);
     const [pos] = await db.select().from(schema.positions).where(and(eq(schema.positions.id, id), eq(schema.positions.userId, req.userId!)));
     if (!pos) return reply.code(404).send({ error: "pozisyon bulunamadı" });
+    if (pos.state === "CLOSED") {
+      // A leftover (closed in our records, still open on chain): only Zap out = claim fees + close, run by the executor.
+      const lo = await leftovers(req.userId!).catch(() => null);
+      if (!lo) return reply.code(503).send({ error: "zincir verisi okunamadı, biraz sonra tekrar dene" });
+      if (!lo.some((l) => l.row.p.id === pos.id)) return reply.code(409).send({ error: "pozisyon açık değil" });
+      if (a.kind !== "close") return reply.code(409).send({ error: "bu pozisyon kayıtta kapalı, zincirde açık kalmış: sadece Zap out ile kapatılabilir" });
+      const key = `leftover_${pos.ourPosition}`;
+      let [t] = await db
+        .insert(schema.txs)
+        .values({ userId: pos.userId, positionId: pos.id, idempotencyKey: key, kind: "close", status: "planned", reason: "leftover_cleanup", dryRun: false })
+        .onConflictDoNothing()
+        .returning({ id: schema.txs.id });
+      if (!t) {
+        // Asked before: retry one that failed or was skipped; one in flight is left alone.
+        [t] = await db
+          .update(schema.txs)
+          .set({ status: "planned", error: null, updatedAt: new Date() })
+          .where(and(eq(schema.txs.userId, pos.userId), eq(schema.txs.idempotencyKey, key), inArray(schema.txs.status, ["failed", "skipped"])))
+          .returning({ id: schema.txs.id });
+        if (!t) return { ok: true, queued: true, alreadyRequested: true };
+      }
+      await management.add("manage", { positionId: pos.id, kind: "close", reason: "leftover_cleanup", activeId: 0 }, { jobId: `leftover_${t.id}_${randomUUID().slice(0, 8)}`, attempts: 1, removeOnComplete: { age: 86_400 } });
+      return { ok: true, queued: true };
+    }
     if (pos.state !== "ACTIVE") return reply.code(409).send({ error: "pozisyon açık değil" });
     if (a.kind === "compound" && pos.protocol !== "dlmm") return reply.code(400).send({ error: "compound sadece DLMM'de" });
     const bps = a.kind === "decrease" ? Math.round((a.pct ?? 100) * 100) : 10_000;

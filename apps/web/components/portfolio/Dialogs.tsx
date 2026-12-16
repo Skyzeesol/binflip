@@ -166,7 +166,7 @@ export function ActionDialog({ p, kind, onClose, onDone }: { p: PfPosition; kind
     setErr(null);
     try {
       const r = await post<{ dryRun?: boolean; queued?: boolean }>(`/v1/portfolio/positions/${p.id}/action`, { kind, pct: kind === "decrease" ? pct : undefined, swapToSol });
-      onDone(r.dryRun ? "Deneme modu: işlem kaydedildi, zincire bir şey gönderilmedi." : "İşlem kuyruğa alındı. Sonucu Telegram'dan ve bu sayfadan takip edebilirsin.");
+      onDone(p.leftover ? "Kapatma isteği kuyruğa alındı. Bot fee'leri claim edip pozisyonu kapatacak; sonuç Telegram'a gelir." : r.dryRun ? "Deneme modu: işlem kaydedildi, zincire bir şey gönderilmedi." : "İşlem kuyruğa alındı. Sonucu Telegram'dan ve bu sayfadan takip edebilirsin.");
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -177,7 +177,13 @@ export function ActionDialog({ p, kind, onClose, onDone }: { p: PfPosition; kind
     <Modal title={title} onClose={onClose}>
       <div className="stack">
         <PairCell p={p} />
-        {kind === "close" && (
+        {kind === "close" && p.leftover && (
+          <div className="note">
+            Bu pozisyon kayıtlarımızda kapalı ama zincirde açık kalmış. Bekleyen fee'ler claim edilir ve pozisyon kapatılır; rent ve fee'ler bot cüzdanına döner, token fee'leri SOL'e satılır.
+            {p.value !== null && <div style={{ marginTop: 8 }}>İçinde (Meteora'ya göre): <b><Amount sol={p.value} /></b>, artı pozisyon rent'i.</div>}
+          </div>
+        )}
+        {kind === "close" && !p.leftover && (
           <div className="note">
             Pozisyonun tamamı çekilir ve kapanır, çıkan token SOL'e satılır (satılana kadar tekrar denenir). Pozisyon rent'i geri gelir.
             <div style={{ marginTop: 8 }}>Kapanıştan sonra tahmini PnL: <b className={tone(estPnl)}><Amount sol={estPnl} /></b> (<Pct v={p.pnlPct} className={tone(estPnl)} />). Son tutar fiyat ve slippage ile biraz değişebilir.</div>

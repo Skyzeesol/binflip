@@ -167,6 +167,10 @@ export interface PfPosition {
   openedAt: string;
   closedAt: string | null;
   closeReason: string | null;
+  /** Closed in our records but the account is still open on chain (LP Agent lists it as open). */
+  leftover?: boolean;
+  /** A Zap out (claim + close) of this leftover is queued / under way. */
+  leftoverClosing?: boolean;
 }
 
 export interface PfSummary {

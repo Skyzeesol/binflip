@@ -534,7 +534,6 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
     }
 
     const [m] = await db.select().from(schema.manualSettings).where(eq(schema.manualSettings.userId, w.userId));
-    if (m && !m.enabled) continue;
     // Judged per position (adopt.ts): seen unknown for 2+ min and not created by one of our own transactions.
     const ready = new Set(adoption.seen(onChain.filter((p) => !byAddress.has(p.position)).map((p) => p.position)));
     for (const p of onChain) {
@@ -549,9 +548,19 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
         .where(and(eq(schema.txs.userId, w.userId), sql`(${schema.txs.signature} = ${created} or ${schema.txs.plan}->'signatures' @> ${JSON.stringify([created])}::jsonb)`));
       if ((ours?.n ?? 0) > 0) {
         botCreated.add(p.position);
-        log.warn({ position: p.position, created }, "unrecorded position created by the bot itself (interrupted open?): not adopted as manual");
+        log.warn({ position: p.position, created }, "unrecorded position created by the bot itself (interrupted open?): recorded as a leftover");
+        // Not the user's position, so not adopted; but it must not be invisible either (LP Agent lists it):
+        // a CLOSED row makes it show in Open Positions as "still open on chain", closable with Zap out.
+        const info = await builder.poolInfo(p.pool).catch(() => null);
+        await db
+          .insert(schema.positions)
+          .values({ userId: w.userId, agentWalletId: w.id, protocol: "dlmm", pool: p.pool, ourPosition: p.position, state: "CLOSED", dryRun: false, managementMode: "mirror", origin: "manual", mintX: info?.mintX ?? null, mintY: info?.mintY ?? null, binStep: info?.binStep ?? null, lowerBinId: p.lower, upperBinId: p.upper, closedAt: new Date(), closeReason: "leftover_unrecorded" })
+          .catch((err) => log.warn({ err, position: p.position }, "could not record leftover position"));
+        await notify(w.userId, `⚠️ Bot cüzdanında kayıtta olmayan bir pozisyon bulundu (${p.position.slice(0, 6)}…, yarıda kalmış bir açılış olabilir). Portfolio → Open Positions'ta "zincirde açık" olarak görünüyor; ⋮ → Zap out ile kapatabilirsin.`);
         continue;
       }
+      // The user's own position: adopted only when Manage Manual Position is on.
+      if (m && !m.enabled) continue;
       const info = await builder.poolInfo(p.pool);
       if (!info.solIsY) {
         if (!skippedSolX.has(p.position)) {
@@ -731,7 +740,7 @@ async function checkLeftovers(db: Db, builder: DlmmTxBuilder, log: Logger, notif
       const r = batch[k]!;
       leftoverWarned.add(r.position!);
       log.warn({ position: r.id, account: r.position, lamports: info.lamports }, "closed position is still open on chain");
-      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir. Kapatmak için sunucuda: docker compose exec manager node packages/db/dist/cli.js position:close-leftover --position ${r.position} --yes`);
+      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir. Portfolio → Open Positions'ta "zincirde açık" olarak görünüyor; ⋮ → Zap out ile kapatabilirsin.`);
     }
   }
 }

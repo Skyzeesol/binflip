@@ -70,7 +70,13 @@ export default function PortfolioPage() {
     open: (p) => setDetail(p.id),
     exits: (p) => setExits(p),
     menu: (p) =>
-      p.state === "ACTIVE"
+      p.leftover
+        ? [
+            { label: "Details", onClick: () => setDetail(p.id) },
+            ...(p.position ? [{ label: "View on Solscan", onClick: () => window.open(`https://solscan.io/account/${p.position}`, "_blank") }] : []),
+            { label: p.leftoverClosing ? "Zap out (kuyrukta)" : "Zap out (SOL)", onClick: () => setAction({ p, kind: "close" }), danger: true, disabled: !!p.leftoverClosing },
+          ]
+        : p.state === "ACTIVE"
         ? [
             { label: "Details", onClick: () => setDetail(p.id) },
             { label: "Claim fees", onClick: () => setAction({ p, kind: "claim" }) },
