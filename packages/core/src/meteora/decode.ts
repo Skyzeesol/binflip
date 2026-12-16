@@ -9,8 +9,10 @@ import { flattenInstructions, type FlatIx, type RawTransaction } from "./rawTx.j
 const require = createRequire(import.meta.url);
 const DLMM_IDL = (require("@meteora-ag/dlmm") as typeof import("@meteora-ag/dlmm")).IDL;
 const CpAmmIdl = (require("@meteora-ag/cp-amm-sdk") as typeof import("@meteora-ag/cp-amm-sdk")).CpAmmIdl;
+// DLMM Pro: a separate Meteora program (tick ranges, NFT positions), IDL shipped with its official SDK.
+const DlmmProIdl = require("@meteora-ag/dlmm-pro-sdk/idl/dlmm-pro") as { instructions: Array<{ name: string; accounts: Array<{ name: string }> }> };
 
-export type Protocol = "dlmm" | "damm_v2";
+export type Protocol = "dlmm" | "damm_v2" | "dlmm_pro";
 
 /** Anchor's emit_cpi! prefix: sha256("anchor:event")[..8]. */
 const EVENT_IX_TAG = Buffer.from("e445a52e51cb9a1d", "hex"); // LE u64 0x1d9acb512ea545e4
@@ -18,16 +20,19 @@ const EVENT_IX_TAG = Buffer.from("e445a52e51cb9a1d", "hex"); // LE u64 0x1d9acb5
 const coders: Record<Protocol, BorshCoder> = {
   dlmm: new BorshCoder(DLMM_IDL as unknown as Idl),
   damm_v2: new BorshCoder(CpAmmIdl as unknown as Idl),
+  dlmm_pro: new BorshCoder(DlmmProIdl as unknown as Idl),
 };
 
 const PROTOCOL_BY_PROGRAM: Record<string, Protocol> = {
   [PROGRAM_IDS.DLMM]: "dlmm",
   [PROGRAM_IDS.DAMM_V2]: "damm_v2",
+  [PROGRAM_IDS.DLMM_PRO]: "dlmm_pro",
 };
 
 const ixAccountNames: Record<Protocol, Map<string, string[]>> = {
   dlmm: new Map(DLMM_IDL.instructions.map((i) => [i.name, i.accounts.map((a) => a.name)])),
   damm_v2: new Map(CpAmmIdl.instructions.map((i) => [i.name, i.accounts.map((a) => a.name)])),
+  dlmm_pro: new Map(DlmmProIdl.instructions.map((i) => [i.name, i.accounts.map((a) => a.name)])),
 };
 
 export interface DecodedIx {

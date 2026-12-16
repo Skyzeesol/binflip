@@ -42,6 +42,27 @@ export interface LeaderAction {
   rebalance: RebalanceDetail | null;
   /** DAMM V2: liquidity the leader added/removed (from EvtLiquidityChange), to mirror a partial remove as a share. */
   liquidityDelta?: bigint;
+  /** DLMM Pro detail (tick ranges, per-slot liquidity), to repeat the move scaled to our size. */
+  pro?: ProDetail;
+}
+
+/** DLMM Pro: a position is an NFT holding up to N slots, each a tick range with its own liquidity. */
+export interface ProDetail {
+  nftMint: string | null;
+  /** Ranges of the position after open / expand (slot order). */
+  tickRanges: Array<{ lower: number; upper: number }>;
+  /** Liquidity added per selected slot (bitmap over slots, from EvtAddLiquidity). */
+  add: { bitmap: bigint; liquidities: bigint[] } | null;
+  /** Liquidity removed per selected slot (from EvtRemoveLiquidity). */
+  remove: { bitmap: bigint; liquidities: bigint[] } | null;
+  /** remove_liquidity_by_bps: the share removed from every selected slot (bitmap null = all). */
+  removeBps: { bps: number; bitmap: bigint | null } | null;
+  /** Slots dropped with remove_position. */
+  removedSlots: bigint | null;
+  /** Pool sqrt price (Q64.64) after the move, from the event. */
+  sqrtPrice: bigint | null;
+  /** Set by the executor for a remove: share of each tick range the leader took out. */
+  removeShares?: Array<{ lower: number; upper: number; bps: number }>;
 }
 
 export interface RebalanceDetail {
@@ -109,6 +130,7 @@ class Builder {
   rebalanceAdds: RebalanceAdd[] = [];
   favorX = false;
   oldRange: [number, number] | null = null;
+  pro: ProDetail = { nftMint: null, tickRanges: [], add: null, remove: null, removeBps: null, removedSlots: null, sqrtPrice: null };
 
   constructor(
     readonly protocol: Protocol,
@@ -124,6 +146,7 @@ class Builder {
     this.mintX ??= a.token_x_mint ?? a.token_a_mint ?? a.token_mint ?? null;
     this.mintY ??= a.token_y_mint ?? a.token_b_mint ?? null;
     const args = ix.args;
+    if (this.protocol === "dlmm_pro") return this.onProIx(ix);
 
     switch (ix.name) {
       case "initialize_position":
@@ -198,8 +221,72 @@ class Builder {
     }
   }
 
+  /** DLMM Pro instructions: amounts come from the events; here only what the events don't carry. */
+  onProIx(ix: DecodedIx) {
+    this.pro.nftMint ??= ix.accounts.nft_mint ?? null;
+    const p = ix.args.parameters as Record<string, any> | undefined;
+    switch (ix.name) {
+      case "remove_liquidity_by_bps":
+        this.pro.removeBps = { bps: Number(p?.bps ?? 0), bitmap: p?.bitmap ?? null };
+        break;
+    }
+  }
+
+  onProEvent(ev: DecodedEvent) {
+    const d = ev.data as Record<string, any>;
+    this.pro.nftMint ??= d.nft_mint ?? null;
+    if (typeof d.current_sqrt_price === "bigint") this.pro.sqrtPrice = d.current_sqrt_price;
+    const ranges = (r: unknown) => ((r ?? []) as Array<{ tick_lower_id: number; tick_upper_id: number }>).map((t) => ({ lower: Number(t.tick_lower_id), upper: Number(t.tick_upper_id) }));
+    const sum = (acc: { bitmap: bigint; liquidities: bigint[] } | null) => {
+      const liq = (d.liquidities ?? []) as bigint[];
+      if (!acc) return { bitmap: d.bitmap as bigint, liquidities: [...liq] };
+      // Same slots twice in one tx: add up (a different slot set keeps the first; rare, logged by the caller).
+      if (acc.bitmap === d.bitmap) return { bitmap: acc.bitmap, liquidities: acc.liquidities.map((l, i) => l + (liq[i] ?? 0n)) };
+      return acc;
+    };
+    switch (ev.name) {
+      case "EvtOpenPosition":
+        this.created = true;
+        this.pro.tickRanges = ranges(d.tick_ranges);
+        break;
+      case "EvtExpandPosition":
+        this.pro.tickRanges = [...this.pro.tickRanges, ...ranges(d.tick_ranges)];
+        break;
+      case "EvtAddLiquidity":
+        this.added.x += d.amount_x;
+        this.added.y += d.amount_y;
+        this.pro.add = sum(this.pro.add);
+        break;
+      case "EvtRemoveLiquidity":
+        this.removed.x += d.amount_x;
+        this.removed.y += d.amount_y;
+        this.pro.remove = sum(this.pro.remove);
+        break;
+      case "EvtClaimFee":
+        this.fees.x += d.amount_x;
+        this.fees.y += d.amount_y;
+        break;
+      case "EvtRemovePosition":
+        this.pro.removedSlots = (this.pro.removedSlots ?? 0n) | (d.bitmap as bigint);
+        break;
+      case "EvtClosePosition":
+        this.closed = true;
+        break;
+    }
+    const all = this.pro.tickRanges;
+    if (all.length) {
+      this.lower = Math.min(...all.map((r) => r.lower));
+      this.upper = Math.max(...all.map((r) => r.upper));
+    }
+  }
+
   onEvent(ev: DecodedEvent) {
     const d = ev.data as Record<string, any>;
+    if (this.protocol === "dlmm_pro") {
+      this.pool ??= d.pool ?? null;
+      this.owner ??= d.owner ?? null;
+      return this.onProEvent(ev);
+    }
     this.pool ??= d.lb_pair ?? d.pool ?? null;
     this.owner ??= d.owner ?? d.from ?? null;
     if (d.active_bin_id !== undefined) this.active = Number(d.active_bin_id);
@@ -269,7 +356,7 @@ class Builder {
       target.y += p.y;
     }
     const hasAdd = this.added.x > 0n || this.added.y > 0n;
-    const hasRemove = this.removed.x > 0n || this.removed.y > 0n || this.removeRanges.length > 0;
+    const hasRemove = this.removed.x > 0n || this.removed.y > 0n || this.removeRanges.length > 0 || (this.protocol === "dlmm_pro" && (this.pro.remove !== null || this.pro.removeBps !== null));
     const hasFees = this.fees.x > 0n || this.fees.y > 0n;
 
     let kind: ActionKind;
@@ -306,6 +393,7 @@ class Builder {
           ? { oldMin: this.oldRange[0], oldMax: this.oldRange[1], newMin: this.lower, newMax: this.upper, adds: this.rebalanceAdds, favorX: this.favorX }
           : null,
       ...(this.protocol === "damm_v2" && this.liquidityDelta > 0n ? { liquidityDelta: this.liquidityDelta } : {}),
+      ...(this.protocol === "dlmm_pro" ? { pro: this.pro } : {}),
     };
   }
 }

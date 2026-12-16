@@ -80,7 +80,7 @@ export interface OpenJob {
   userId: string;
   requestId: string;
   origin: "panel" | "telegram";
-  protocol: "dlmm" | "damm_v2";
+  protocol: "dlmm" | "damm_v2" | "dlmm_pro";
   pool: string;
   /** Lamports of SOL to put in. */
   lamports: string;

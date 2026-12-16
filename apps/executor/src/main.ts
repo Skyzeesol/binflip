@@ -18,6 +18,9 @@ import {
   WSOL_MINT,
   DammTxBuilder,
   type DammPoolInfo,
+  DlmmProTxBuilder,
+  type ProPoolInfo,
+  proLeaderShares,
   JupiterClient,
   TokenInfoClient,
   checkTokenFilters,
@@ -52,6 +55,7 @@ type EventRow = typeof schema.leaderEvents.$inferSelect;
 interface Live {
   builder: DlmmTxBuilder;
   damm: DammTxBuilder;
+  pro: DlmmProTxBuilder;
   sender: TxSender;
   agentWalletId: string;
   publicKey: string;
@@ -85,7 +89,7 @@ await runService("executor", async ({ config, log }) => {
   if (live) {
     live.managementQueue = new Queue<ManagementJob>(QUEUES.MANAGEMENT, { connection });
     live.swapback = startSwapBack({ db, connection, builder: live.builder, sender: live.sender, publicKey: live.publicKey, config, log, notifications });
-    management = startManagement({ db, connection, builder: live.builder, damm: live.damm, sender: live.sender, swapback: live.swapback, config, log, notifications, serial });
+    management = startManagement({ db, connection, builder: live.builder, damm: live.damm, pro: live.pro, sender: live.sender, swapback: live.swapback, config, log, notifications, serial });
     account = startAccount({ db, connection, sender: live.sender, publicKey: live.publicKey, config, log, notifications, serial });
   }
 
@@ -173,6 +177,7 @@ async function setupLive(db: Db, config: Config, log: Logger): Promise<Live> {
   return {
     builder: new DlmmTxBuilder(conn, new PublicKey(signer.publicKey)),
     damm: new DammTxBuilder(conn, new PublicKey(signer.publicKey)),
+    pro: new DlmmProTxBuilder(conn, new PublicKey(signer.publicKey)),
     sender: new TxSender(conn, signer),
     agentWalletId: wallet.id,
     publicKey: signer.publicKey,
@@ -234,10 +239,11 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
   const entering = action.pool && (action.kind === "open" || action.kind === "add");
   const pool = action.protocol === "dlmm" && entering ? await poolInfoSafe(config, action.pool!, log) : null;
   const dammPool = action.protocol === "damm_v2" && entering ? await dammInfoSafe(config, action.pool!, log) : null;
+  const proPool = action.protocol === "dlmm_pro" && entering ? await proInfoSafe(config, action.pool!, log) : null;
   // DLMM price = raw Y per raw X at the active bin; we want lamports per raw token.
   const binPx = pool ? Math.pow(1 + pool.binStep / 10_000, pool.activeBinId) : null;
-  const tokenPriceLamports = pool && binPx !== null ? (pool.solIsY ? binPx : 1 / binPx) : (dammPool?.tokenPriceLamports ?? null);
-  const tokenMintOfPool = pool ? (pool.solIsY ? pool.mintX : pool.mintY) : dammPool ? (dammPool.solIsA ? dammPool.mintB : dammPool.mintA) : null;
+  const tokenPriceLamports = pool && binPx !== null ? (pool.solIsY ? binPx : 1 / binPx) : (dammPool?.tokenPriceLamports ?? proPool?.tokenPriceLamports ?? null);
+  const tokenMintOfPool = pool ? (pool.solIsY ? pool.mintX : pool.mintY) : dammPool ? (dammPool.solIsA ? dammPool.mintB : dammPool.mintA) : proPool && (proPool.solIsX || proPool.solIsY) ? (proPool.solIsY ? proPool.mintX : proPool.mintY) : null;
 
   // DAMM V2 partial remove → the same share of ours: removed / (left + removed) of the leader's liquidity.
   // A failed read never counts as "nothing left" (that would turn a 10% remove into 100%): retry the event instead.
@@ -247,6 +253,13 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
     if (share.ok) action.removeRanges = [{ minBinId: null, maxBinId: null, bps: share.bps }];
     else if (share.reason === "leader_position_gone") dammGone = true;
     else throw new RatioReadError(`DAMM V2: liderin kalan likiditesi okunamadı (${share.detail ?? "?"}); çekim yapılmadı`);
+  }
+  // DLMM Pro remove → the same share of each tick range: removed / (left + removed), read from the leader's position.
+  if (action.protocol === "dlmm_pro" && action.kind === "remove" && action.position && action.pro) {
+    const read = await proReader(config).slots(action.position);
+    if (read.status === "missing") dammGone = true;
+    else if (read.status === "error") throw new RatioReadError(`DLMM Pro: liderin pozisyonu okunamadı (${read.message}); çekim yapılmadı`);
+    else action.pro.removeShares = proLeaderShares(action.pro, read.slots);
   }
 
   let plan = planCopy(
@@ -263,6 +276,7 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
       },
       copyDlmmStrategies: cs.copyDlmmStrategies as Strategy[],
       copyDammV2: cs.copyDammV2,
+      copyDlmmPro: cs.copyDlmmPro,
       memeProtection: cs.memeProtection,
       leaderPaused: leader.status === "paused",
       followExitsWhilePaused: cs.followExitsWhilePaused,
@@ -309,9 +323,13 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
   }
 
   // Live-only guards that need chain state.
+  if (live && plan.do !== "skip" && action.protocol === "dlmm_pro" && !config.DLMM_PRO_LIVE) {
+    // Beta: DLMM Pro is mirrored in dry run; live trading needs DLMM_PRO_LIVE=1 on the server.
+    plan = { do: "skip", kind: action.kind, reason: "dlmm_pro_live_not_supported" };
+  }
   if (live && plan.do !== "skip") {
-    // DAMM V2 empty opens have no account yet: the first funding add creates it.
-    const dammFirstFunding = action.protocol === "damm_v2" && plan.do === "add" && ours && !ours.ourPosition;
+    // DAMM V2 / DLMM Pro empty opens have no account yet: the first funding add creates it.
+    const dammFirstFunding = (action.protocol === "damm_v2" || action.protocol === "dlmm_pro") && plan.do === "add" && ours && !ours.ourPosition;
     if (plan.do !== "open" && !ours?.ourPosition && !dammFirstFunding) plan = { do: "skip", kind: action.kind, reason: "position_not_copied" };
     // Every open pays position rent, even an empty one, so it needs the reserve too.
     else if (plan.do === "open" || (plan.do === "add" && plan.amountSol > 0n)) {
@@ -373,7 +391,12 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
   };
   const progress: Progress = { position: null };
   try {
-    const tokenMint = action.mintY === WSOL_MINT ? action.mintX : action.mintX === WSOL_MINT ? action.mintY : null;
+    let tokenMint = action.mintY === WSOL_MINT ? action.mintX : action.mintX === WSOL_MINT ? action.mintY : null;
+    if (!tokenMint && action.protocol === "dlmm_pro" && action.pool) {
+      // A leader's close_position carries no mints: take them from the pool (our close also empties and claims).
+      const info = await l.pro.poolInfo(action.pool).catch(() => null);
+      tokenMint = info && (info.solIsX || info.solIsY) ? (info.solIsY ? info.mintX : info.mintY) : null;
+    }
     const exits = plan.do === "remove" || plan.do === "close";
     const before = exits && tokenMint ? await l.builder.tokenBalance(tokenMint) : 0n;
     // A partial remove or a move takes value out of a position that stays open: measure it, so PnL and
@@ -515,6 +538,7 @@ async function executeLiveInner(
   };
   const pool = a.pool!;
   if (a.protocol === "damm_v2") return executeDamm(l, plan, a, ours, onSignature, config, sendAll, progress);
+  if (a.protocol === "dlmm_pro") return executePro(l, plan, a, ours, onSignature, config, sendAll, progress);
   const slippagePct = DEPOSIT_SLIPPAGE_PCT;
   // Price moved before a deposit landed (nothing of it went in): rebuild at the new price and resend.
   const retryLog = (attempt: number, err: unknown) => log.warn({ attempt, err: (err as Error).message.slice(0, 200) }, "deposit hit price slippage, rebuilding");
@@ -663,6 +687,7 @@ async function executeLiveInner(
 /** Position value in lamports at the current price (no fees): DLMM bins or the DAMM V2 withdraw quote. */
 async function positionValueOf(l: Live, protocol: string, pool: string, position: string): Promise<number> {
   if (protocol === "damm_v2") return l.damm.positionValue(pool, position);
+  if (protocol === "dlmm_pro") return l.pro.positionValue(pool, position);
   return dlmmPositionValueLamports(l.builder, pool, position);
 }
 
@@ -720,9 +745,11 @@ async function applyToPositions(
         dryRun,
         strategy: a.strategy,
         managementMode: mgmt,
-        lowerBinId: a.lowerBinId,
-        upperBinId: a.upperBinId,
-        entryActiveBinId: a.activeBinId,
+        // DLMM Pro ranges are ticks, not bins: kept off the bin columns (the leader's ranges live on chain).
+        lowerBinId: a.protocol === "dlmm_pro" ? null : a.lowerBinId,
+        upperBinId: a.protocol === "dlmm_pro" ? null : a.upperBinId,
+        entryActiveBinId: a.protocol === "dlmm_pro" ? null : a.activeBinId,
+        ...(a.protocol === "dlmm_pro" && a.mintX && a.mintY ? { mintX: a.mintX, mintY: a.mintY } : {}),
         sizeRatioPpm: plan.ratioPpm,
         depositedSol: plan.amountSol,
         fundedAt: plan.empty ? null : now,
@@ -744,10 +771,11 @@ async function applyToPositions(
         depositedSol: sql`${schema.positions.depositedSol} + ${plan.amountSol}`,
         // DAMM V2: the first funding add is what creates our on-chain position.
         ...(ourPosition && !ours.ourPosition ? { ourPosition } : {}),
+        ...(a.protocol === "dlmm_pro" && !ours.mintX && a.mintX && a.mintY ? { mintX: a.mintX, mintY: a.mintY } : {}),
         ...(plan.firstFunding
-          ? { sizeRatioPpm: plan.ratioPpm, fundedAt: now, strategy: a.strategy, entryActiveBinId: a.activeBinId }
+          ? { sizeRatioPpm: plan.ratioPpm, fundedAt: now, strategy: a.strategy, entryActiveBinId: a.protocol === "dlmm_pro" ? null : a.activeBinId }
           : {}),
-        ...(dryRun && a.lowerBinId !== null ? { lowerBinId: a.lowerBinId, upperBinId: a.upperBinId } : {}),
+        ...(dryRun && a.lowerBinId !== null && a.protocol !== "dlmm_pro" ? { lowerBinId: a.lowerBinId, upperBinId: a.upperBinId } : {}),
       })
       .where(eq(schema.positions.id, ours.id));
   } else if (plan.do === "close") {
@@ -811,6 +839,20 @@ function toAction(p: Record<string, unknown>): LeaderAction {
     fees: pair(a.fees),
     removeRanges: a.removeRanges ?? [],
     ...(a.liquidityDelta !== undefined ? { liquidityDelta: BigInt(a.liquidityDelta) } : {}),
+    ...(a.pro ? { pro: toProDetail(a.pro) } : {}),
+  };
+}
+
+/** The DLMM Pro detail comes back from JSON with bigints as strings. */
+function toProDetail(p: any): NonNullable<LeaderAction["pro"]> {
+  const sel = (v: any) => (v ? { bitmap: BigInt(v.bitmap), liquidities: (v.liquidities ?? []).map((x: string) => BigInt(x)) } : null);
+  return {
+    ...p,
+    add: sel(p.add),
+    remove: sel(p.remove),
+    removeBps: p.removeBps ? { bps: Number(p.removeBps.bps), bitmap: p.removeBps.bitmap === null || p.removeBps.bitmap === undefined ? null : BigInt(p.removeBps.bitmap) } : null,
+    removedSlots: p.removedSlots === null || p.removedSlots === undefined ? null : BigInt(p.removedSlots),
+    sqrtPrice: p.sqrtPrice === null || p.sqrtPrice === undefined ? null : BigInt(p.sqrtPrice),
   };
 }
 
@@ -838,6 +880,7 @@ function describe(label: string, a: LeaderAction, plan: Plan, dryRun: boolean): 
     case "add":
       return `${head} → ${sol(plan.amountSol)} SOL ${verb("eklerdim", "eklendi")} (lider ${sol(leaderSol)} SOL, oran %${(Number(plan.ratioPpm) / 10_000).toFixed(2)})${plan.capped ? `, sınır: ${plan.capped}` : ""}`;
     case "remove":
+      if (plan.proShares) return `${head} → liderin çektiği aralıklardan aynı oranda (${plan.proShares.map((r) => `%${r.bps / 100}`).join(", ")}) ${verb("çekilirdi, çıkan token SOL'e çevrilirdi", "çekildi")}`;
       return plan.ranges
         ? `${head} → sadece liderin boşalttığı bin'lerden (${plan.ranges.map((r) => `${r.fromBinId}…${r.toBinId} %${r.bps / 100}`).join(", ")}) ${verb("çekilirdi, çıkan token SOL'e çevrilirdi", "çekildi")}`
         : `${head} → pozisyonun %${plan.bps / 100}'i ${verb("çekilirdi, çıkan token SOL'e çevrilirdi", "çekildi")}`;
@@ -958,6 +1001,87 @@ async function executeDamm(
       return sendAll(await l.damm.remove({ pool, position: ours!.ourPosition!, bps: 10_000, close: true }));
     case "claim":
       return sendAll(await l.damm.claim({ pool, position: ours!.ourPosition! }));
+    default:
+      return null;
+  }
+}
+
+let proR: DlmmProTxBuilder | null = null;
+const proReader = (config: Config) => (proR ??= new DlmmProTxBuilder(createConnection(config.SOLANA_RPC_URL), PublicKey.default));
+
+async function proInfoSafe(config: Config, pool: string, log: Logger): Promise<ProPoolInfo | null> {
+  try {
+    return await proReader(config).poolInfo(pool);
+  } catch (err) {
+    log.warn({ pool, err: (err as Error).message }, "dlmm pro pool read failed; pricing unavailable");
+    return null;
+  }
+}
+
+/**
+ * DLMM Pro live copy (beta, DLMM_PRO_LIVE=1). The copy keeps the leader's tick ranges; each add puts the
+ * leader's per-range liquidity × our ratio into the same ranges (matched by tick range, not slot index),
+ * removes take the same share of each range, close = claim + remove all + close. An empty leader open has
+ * no account on our side yet: the first funding add opens with the leader's ranges as they are then.
+ * Two-sided adds zap the token's share via Jupiter first, like DAMM V2.
+ */
+async function executePro(
+  l: Live,
+  plan: Plan,
+  a: LeaderAction,
+  ours: PositionRow | null,
+  onSignature: (sig: string) => Promise<void>,
+  config: Config,
+  sendAll: (b: BuiltTxs) => Promise<string | null>,
+  progress?: Progress,
+): Promise<string | null> {
+  const pool = a.pool!;
+  const info = await l.pro.poolInfo(pool);
+  if (!info.solIsX && !info.solIsY) throw new Error("DLMM Pro pool has no SOL side");
+  const mint = info.solIsY ? info.mintX : info.mintY;
+  const deposit = async (amountSol: bigint, swapSol: bigint, ratioPpm: bigint) => {
+    const pro = a.pro;
+    if (!pro?.add || !a.position) throw new Error("DLMM Pro: liderin eklemesi okunamadı");
+    // The leader's slots now (ranges of the slots it just filled; opens and expands are in there too).
+    const read = await proReader(config).slots(a.position);
+    if (read.status !== "ok") throw new Error(`DLMM Pro: liderin pozisyonu okunamadı (${read.status === "error" ? read.message : "missing"})`);
+    const idx: number[] = [];
+    for (let i = 0; i < 64; i++) if ((BigInt(pro.add.bitmap) >> BigInt(i)) & 1n) idx.push(i);
+    const leaderAdds = idx
+      .map((i, k) => ({ slot: read.slots.find((x) => x.index === i), liquidity: pro.add!.liquidities[k] ?? 0n }))
+      .filter((x) => x.slot && x.liquidity > 0n)
+      .map((x) => ({ lower: x.slot!.lower, upper: x.slot!.upper, liquidity: (x.liquidity * ratioPpm) / 1_000_000n }));
+    if (!leaderAdds.length) throw new Error("DLMM Pro: eklenen aralıklar bulunamadı");
+    const tokens = swapSol > 0n ? await zapBuyMint(l, mint, swapSol, config, onSignature, progress) : 0n;
+    const sol = amountSol - swapSol;
+    const have = info.solIsY ? { x: tokens, y: sol } : { x: sol, y: tokens };
+    // Scale down to what we actually hold (swap fees, price move since the leader's add), 2% headroom.
+    const need = await l.pro.amountsFor(pool, leaderAdds);
+    const fit = (h: bigint, n: bigint) => (n > 0n ? (h * 1_000_000n) / n : 1_000_000n);
+    let k = fit(have.x, need.x);
+    if (fit(have.y, need.y) < k) k = fit(have.y, need.y);
+    if (k > 980_000n) k = 980_000n;
+    const adds = leaderAdds.map((x) => ({ ...x, liquidity: (x.liquidity * k) / 1_000_000n })).filter((x) => x.liquidity > 0n);
+    if (!adds.length) throw new Error("DLMM Pro: eklenecek likidite sıfır");
+    if (!ours?.ourPosition) {
+      const ranges = read.slots.map((x) => ({ lower: x.lower, upper: x.upper }));
+      return sendAll(await l.pro.open({ pool, ranges, adds, maxX: have.x, maxY: have.y }));
+    }
+    return sendAll(await l.pro.add({ pool, position: ours.ourPosition, adds, maxX: have.x, maxY: have.y }));
+  };
+  switch (plan.do) {
+    case "open":
+      if (plan.empty) return null; // opened at the first funding add, with the leader's ranges then
+      return deposit(plan.amountSol, plan.swapSol ?? 0n, plan.ratioPpm ?? 0n);
+    case "add":
+      return deposit(plan.amountSol, plan.swapSol ?? 0n, plan.ratioPpm);
+    case "remove":
+      if (!plan.proShares?.length) return ours!.ourPosition!;
+      return sendAll(await l.pro.remove({ pool, position: ours!.ourPosition!, shares: plan.proShares }));
+    case "close":
+      return sendAll(await l.pro.close({ pool, position: ours!.ourPosition! }));
+    case "claim":
+      return sendAll(await l.pro.claim({ pool, position: ours!.ourPosition! }));
     default:
       return null;
   }

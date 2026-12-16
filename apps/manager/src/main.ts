@@ -40,6 +40,7 @@ import {
   shouldCompound,
   COMPOUND_MIN_GAP_MS,
   DammTxBuilder,
+  DlmmProTxBuilder,
   evaluateFundProtection,
   valueInY,
   type NotificationJob,
@@ -673,21 +674,24 @@ async function fundProtectionTick(
 }
 
 let dammBuilder: DammTxBuilder | null = null;
+let proBuilder: DlmmProTxBuilder | null = null;
 /**
  * DAMM V2 copies (live): track value, and apply the TP/SL/trailing saved on the
  * copy at open (LP Agent applies exit rules to every copy). Execution is queued
  * for the executor, which re-checks on chain.
  */
 async function manageDammLive(db: Db, management: Queue<ManagementJob>, log: Logger, _tripped: Set<string>) {
-  const rows = await db.select().from(schema.positions).where(and(eq(schema.positions.state, "ACTIVE"), eq(schema.positions.dryRun, false), eq(schema.positions.protocol, "damm_v2")));
+  // DAMM V2 and DLMM Pro copies: value + TP/SL/trailing only (no bins to flip).
+  const rows = await db.select().from(schema.positions).where(and(eq(schema.positions.state, "ACTIVE"), eq(schema.positions.dryRun, false), inArray(schema.positions.protocol, ["damm_v2", "dlmm_pro"])));
   if (!rows.length) return;
   dammBuilder ??= new DammTxBuilder(createConnection(process.env.SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com"), PublicKey.default);
+  proBuilder ??= new DlmmProTxBuilder(createConnection(process.env.SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com"), PublicKey.default);
   for (const pos of rows) {
     if (!pos.ourPosition) continue;
     try {
       const activity = await positionActivity(db, pos.id);
       if (activity.busy) continue;
-      const value = await dammBuilder.positionValue(pos.pool, pos.ourPosition);
+      const value = pos.protocol === "dlmm_pro" ? await proBuilder.positionValue(pos.pool, pos.ourPosition) : await dammBuilder.positionValue(pos.pool, pos.ourPosition);
       // Nothing readable: keep the last value, decide nothing (a 0 read is not a −100% loss).
       if (!(value > 0)) continue;
       const peak = Math.max(pos.peakValue ? Number(pos.peakValue) * 1e9 : value, value);

@@ -172,7 +172,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     if (w) {
       try {
         const c = await chainClosed(w.publicKey);
-        const damm = q.protocol === "all" ? closed.filter((v) => v.p.protocol === "damm_v2").map((v) => ({ invested: v.m.invested, pnl: v.m.pnl, fee: v.m.totalFee })) : [];
+        const damm = q.protocol === "all" ? closed.filter((v) => v.p.protocol !== "dlmm").map((v) => ({ invested: v.m.invested, pnl: v.m.pnl, fee: v.m.totalFee })) : [];
         const openFees = open.reduce((s, v) => s + v.m.totalFee, 0);
         const first = all.reduce<Date | null>((m, { p }) => (p.openedAt && (!m || p.openedAt < m) ? p.openedAt : m), null);
         summary = chainSummary(c.pools, c, damm, openFees, first, now);

@@ -54,6 +54,7 @@ export const CopySettingsDto = z.object({
     .object({
       dlmmStrategies: z.array(z.enum(["spot", "curve", "bid_ask", "custom"])),
       dammV2: z.boolean(),
+      dlmmPro: z.boolean(),
     })
     .partial()
     .optional(),
@@ -123,6 +124,7 @@ export function toRow(d: CopySettingsDto, currentParams: Record<string, unknown>
   if (c) {
     if (c.dlmmStrategies) p.copyDlmmStrategies = c.dlmmStrategies;
     if (c.dammV2 !== undefined) p.copyDammV2 = c.dammV2;
+    if (c.dlmmPro !== undefined) p.copyDlmmPro = c.dlmmPro;
   }
   const pr = d.protection;
   if (pr) {
@@ -172,7 +174,7 @@ export function fromRow(r: Row) {
       oorAboveMinutes: r.oorAboveMinutes ?? null,
       currency: r.exitCurrency,
     },
-    copy: { dlmmStrategies: r.copyDlmmStrategies, dammV2: r.copyDammV2 },
+    copy: { dlmmStrategies: r.copyDlmmStrategies, dammV2: r.copyDammV2, dlmmPro: r.copyDlmmPro },
     protection: {
       memeProtection: r.memeProtection,
       smartTokenRetention: r.smartTokenRetention,

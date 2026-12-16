@@ -148,6 +148,13 @@
       "when": 1797290257200,
       "tag": "0020_auto_reopen",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797376657200,
+      "tag": "0021_dlmm_pro",
+      "breakpoints": true
     }
   ]
 }

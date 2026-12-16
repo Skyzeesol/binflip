@@ -50,6 +50,8 @@ const EnvSchema = z.object({
 
   // Safety gates (HANDOFF §6). Dry-run is the default; going live needs BOTH flags.
   DRY_RUN: flag("1"),
+  /** DLMM Pro copies (beta): live trading only when this is set; dry run mirrors them regardless. */
+  DLMM_PRO_LIVE: flag("0"),
   LIVE_CONFIRMED: flag("0"),
 });
 

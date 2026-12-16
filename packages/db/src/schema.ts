@@ -34,7 +34,7 @@ const rawAmount = (name: string) => numeric(name, { precision: 40, scale: 0 });
 // ── Enums ────────────────────────────────────────────────────────────────
 export const userRole = pgEnum("user_role", ["owner", "member"]);
 export const leaderStatus = pgEnum("leader_status", ["active", "paused"]);
-export const protocol = pgEnum("protocol", ["dlmm", "damm_v2"]);
+export const protocol = pgEnum("protocol", ["dlmm", "damm_v2", "dlmm_pro"]);
 export const sizingMode = pgEnum("sizing_mode", ["percent_of_leader", "fixed_sol"]);
 export const valueCurrency = pgEnum("value_currency", ["sol", "usd"]);
 export const managementMode = pgEnum("management_mode", [

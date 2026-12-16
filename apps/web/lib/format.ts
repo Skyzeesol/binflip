@@ -46,6 +46,7 @@ export const REASONS: Record<string, string> = {
   rebalance_take_profit: "Rebalance + kâr alma",
   rebalance_unknown: "Rebalance okunamadı",
   damm_live_not_supported: "DAMM V2 canlı desteklenmiyor",
+  dlmm_pro_live_not_supported: "DLMM Pro canlıda kapalı (beta)",
   live_not_implemented: "Canlı icra yok",
   interrupted_needs_review: "Yarıda kaldı — kontrol edin",
   partial_needs_review: "Kısmen gönderildi — kontrol edin",

@@ -558,6 +558,7 @@ const NOT_OPENED = new Set([
   "kill_switch",
   "non_sol_pair",
   "damm_live_not_supported",
+  "dlmm_pro_live_not_supported",
   "send_failed",
 ]);
 

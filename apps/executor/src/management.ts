@@ -26,6 +26,7 @@ import {
   type Config,
   type DlmmTxBuilder,
   type DammTxBuilder,
+  type DlmmProTxBuilder,
   type ExitRules,
   type Logger,
   type ManagementJob,
@@ -70,6 +71,7 @@ export function startManagement(p: {
   connection: Redis;
   builder: DlmmTxBuilder;
   damm: DammTxBuilder;
+  pro: DlmmProTxBuilder;
   sender: TxSender;
   swapback: ReturnType<typeof startSwapBack>;
   config: Config;
@@ -78,6 +80,31 @@ export function startManagement(p: {
   serial: <T>(fn: () => Promise<T>) => Promise<T>;
 }) {
   const { db, builder, sender, config, log } = p;
+  /** Pools without bins (DAMM V2) or with ticks (DLMM Pro): exits, claims and decreases only, no flip/compound. */
+  const alt = (protocol: string) =>
+    protocol === "dlmm_pro"
+      ? {
+          name: "DLMM Pro",
+          positionValue: (pool: string, position: string) => p.pro.positionValue(pool, position),
+          tokenMint: async (pool: string) => {
+            const i = await p.pro.poolInfo(pool);
+            return i.solIsY ? i.mintX : i.mintY;
+          },
+          remove: (pool: string, position: string, bps: number, close: boolean) => (close && bps >= 10_000 ? p.pro.close({ pool, position }) : p.pro.removeAll({ pool, position, bps })),
+          claim: (pool: string, position: string) => p.pro.claim({ pool, position }),
+        }
+      : protocol === "damm_v2"
+        ? {
+            name: "DAMM V2",
+            positionValue: (pool: string, position: string) => p.damm.positionValue(pool, position),
+            tokenMint: async (pool: string) => {
+              const i = await p.damm.poolInfo(pool);
+              return i.solIsA ? i.mintB : i.mintA;
+            },
+            remove: (pool: string, position: string, bps: number, close: boolean) => p.damm.remove({ pool, position, bps, close }),
+            claim: (pool: string, position: string) => p.damm.claim({ pool, position }),
+          }
+        : null;
   const notify = (userId: string, text: string) => p.notifications.add("notify", { userId, text, kind: "manage" }, { removeOnComplete: 1000 });
   const opts = (onSignature: (s: string) => Promise<void>) => ({ priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
 
@@ -122,7 +149,7 @@ export function startManagement(p: {
     const label = leader?.label ?? "manuel";
     if (j.kind === "close_empty") return closeIfStillEmpty(pos, label);
     if (j.manual) return manualAction(pos, j, key, label);
-    if (pos.protocol === "damm_v2") return dammExit(pos, label, key, j);
+    if (pos.protocol === "damm_v2" || pos.protocol === "dlmm_pro") return dammExit(pos, label, key, j);
     if (pos.state !== "ACTIVE" || !pos.ourPosition || pos.dryRun) return { skipped: `state_${pos.state}` };
 
     let [existing] = await db.select().from(schema.txs).where(and(eq(schema.txs.userId, pos.userId), eq(schema.txs.idempotencyKey, key)));
@@ -515,9 +542,22 @@ export function startManagement(p: {
       await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "unfunded_empty" }).where(eq(schema.positions.id, pos.id));
       return { closedEmpty: true };
     }
-    const chain = await builder.positionBins(pos.pool, pos.ourPosition);
-    if (chain.bins.some((b) => b.x > 0 || b.y > 0)) return { skipped: "funded" };
-    const built = await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true });
+    let built: BuiltTxs;
+    if (pos.protocol === "dlmm_pro") {
+      // An open whose funding add failed: the NFT position exists but holds nothing.
+      const r = await p.pro.slots(pos.ourPosition);
+      if (r.status === "error") throw new Error(r.message);
+      if (r.status === "ok" && r.slots.some((x) => x.liquidity > 0n)) return { skipped: "funded" };
+      if (r.status === "missing") {
+        await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "unfunded_empty" }).where(eq(schema.positions.id, pos.id));
+        return { closedEmpty: true };
+      }
+      built = await p.pro.close({ pool: pos.pool, position: pos.ourPosition });
+    } else {
+      const chain = await builder.positionBins(pos.pool, pos.ourPosition);
+      if (chain.bins.some((b) => b.x > 0 || b.y > 0)) return { skipped: "funded" };
+      built = await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true });
+    }
     for (const [i, tx] of built.txs.entries()) await sender.send(tx, built.extraSigners.get(i) ?? [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS });
     await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "unfunded_empty" }).where(eq(schema.positions.id, pos.id));
     await notify(pos.userId, `[CANLI] ${label}: fonlama gelmedi, boş kopya kapatıldı ve rent geri alındı.`);
@@ -527,7 +567,8 @@ export function startManagement(p: {
   /** DAMM V2 copies: TP/SL/trailing exits (no flips — those are a DLMM bin strategy). Re-checked on chain. */
   async function dammExit(pos: typeof schema.positions.$inferSelect, label: string, key: string, j: ManagementJob) {
     if (j.kind !== "close" || pos.state !== "ACTIVE" || !pos.ourPosition) return { skipped: "not_applicable" };
-    const value = await p.damm.positionValue(pos.pool, pos.ourPosition);
+    const a = alt(pos.protocol)!;
+    const value = await a.positionValue(pos.pool, pos.ourPosition);
     if (!(value > 0) || pos.withdrawnSol === null) return { skipped: "unreliable_read" };
     const exits: ExitRules = pos.exitRulesSaved ? exitRulesOf(pos) : NO_EXITS;
     const base = { bins: [{ id: 0, x: 0, y: value }], activeId: 0, binStep: 1, depositedY: Number(pos.depositedSol), claimedFeesY: feesTakenOutLamports(pos), peakY: pos.peakValue ? Number(pos.peakValue) * 1e9 : value, entryActiveId: 0, lastFlipActiveId: null, lowerBinId: 0, upperBinId: 0 };
@@ -537,16 +578,15 @@ export function startManagement(p: {
     if (d.do !== "close") return { skipped: "stale" };
     const [t] = await db.insert(schema.txs).values({ userId: pos.userId, positionId: pos.id, idempotencyKey: key, kind: "close", status: "planned", reason: d.reason, dryRun: false }).onConflictDoNothing().returning();
     if (!t) return { skipped: "duplicate" };
-    const info = await p.damm.poolInfo(pos.pool);
-    const mint = info.solIsA ? info.mintB : info.mintA;
+    const mint = await a.tokenMint(pos.pool);
     const before = await builder.tokenBalance(mint);
-    const built = await p.damm.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true });
+    const built = await a.remove(pos.pool, pos.ourPosition, 10_000, true);
     for (const [i, tx] of built.txs.entries()) await sender.send(tx, built.extraSigners.get(i) ?? [], opts(async (sig) => void (await db.update(schema.txs).set({ status: "submitted", signature: sig }).where(eq(schema.txs.id, t.id)))));
     const received = (await builder.tokenBalance(mint)) - before;
     await db.update(schema.txs).set({ status: "confirmed" }).where(eq(schema.txs.id, t.id));
     await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: d.reason, currentValueSol: String(value / 1e9) }).where(eq(schema.positions.id, pos.id));
     if (received > 0n) await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint, pool: pos.pool, amount: received.toString(), label });
-    await notify(pos.userId, `[CANLI] ${label}: DAMM V2 kopya ${closeReasonTr(d.reason)} ile kapatıldı (PnL %${(d.pnlBps / 100).toFixed(2)})`);
+    await notify(pos.userId, `[CANLI] ${label}: ${a.name} kopya ${closeReasonTr(d.reason)} ile kapatıldı (PnL %${(d.pnlBps / 100).toFixed(2)})`);
     return { closed: true };
   }
 
@@ -697,11 +737,11 @@ export function startManagement(p: {
       for (const [i, tx] of built.txs.entries()) await sender.send(tx, built.extraSigners.get(i) ?? [], opts(onSignature));
     };
 
-    const damm = pos.protocol === "damm_v2";
+    const other = alt(pos.protocol);
+    const damm = other !== null;
     let tokenMint: string;
-    if (damm) {
-      const info = await p.damm.poolInfo(pos.pool);
-      tokenMint = info.solIsA ? info.mintB : info.mintA;
+    if (other) {
+      tokenMint = await other.tokenMint(pos.pool);
     } else {
       const info = await builder.poolInfo(pos.pool);
       tokenMint = info.mintY === WSOL_MINT ? info.mintX : info.mintY;
@@ -717,13 +757,13 @@ export function startManagement(p: {
     const before = await builder.tokenBalance(tokenMint);
     if (j.kind === "claim") {
       const unclaimed = pos.unclaimedFeeSol === null ? 0 : Number(pos.unclaimedFeeSol) * 1e9;
-      await sendAll(damm ? await p.damm.claim({ pool: pos.pool, position: pos.ourPosition }) : await builder.claim({ pool: pos.pool, position: pos.ourPosition }));
+      await sendAll(other ? await other.claim(pos.pool, pos.ourPosition) : await builder.claim({ pool: pos.pool, position: pos.ourPosition }));
       await addClaimed(pos.id, unclaimed);
       if (j.reason === "auto_claim_sell") await db.update(schema.positions).set({ lastCompoundAt: new Date() }).where(eq(schema.positions.id, pos.id));
     } else {
       const close = bps === 10_000;
-      const built = damm
-        ? await p.damm.remove({ pool: pos.pool, position: pos.ourPosition, bps, close })
+      const built = other
+        ? await other.remove(pos.pool, pos.ourPosition, bps, close)
         : await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps, close });
       await sendAll(built);
       if (close) {

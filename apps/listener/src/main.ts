@@ -20,7 +20,7 @@ import { eq } from "drizzle-orm";
 import { createDb, schema } from "@binflip/db";
 import { LogsWatcher } from "./logsWatcher.js";
 
-const METEORA_PROGRAMS = [PROGRAM_IDS.DLMM, PROGRAM_IDS.DAMM_V2];
+const METEORA_PROGRAMS = [PROGRAM_IDS.DLMM, PROGRAM_IDS.DAMM_V2, PROGRAM_IDS.DLMM_PRO];
 /** Redis client used to flag leader token sells (set when the service starts). */
 let sellFlags: Redis;
 const REFRESH_LEADERS_MS = 30_000;

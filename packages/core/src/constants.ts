@@ -5,6 +5,8 @@
 export const PROGRAM_IDS = {
   DLMM: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
   DAMM_V2: "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+  /** Meteora DLMM Pro (from @meteora-ag/dlmm-pro-sdk's IDL). */
+  DLMM_PRO: "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
 } as const;
 
 export const WSOL_MINT = "So11111111111111111111111111111111111111112";

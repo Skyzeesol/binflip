@@ -169,7 +169,7 @@ export class PositionsRemote {
     const ageH = p.openedAt ? (Date.now() - p.openedAt.getTime()) / 3_600_000 : null;
     const lines = [
       ...(note ? [note, ""] : []),
-      `📍 ${this.name(p)} · ${p.protocol === "dlmm" ? "DLMM" : "DAMM V2"}${p.strategy ? ` · ${p.strategy}` : ""}`,
+      `📍 ${this.name(p)} · ${p.protocol === "dlmm" ? "DLMM" : p.protocol === "dlmm_pro" ? "DLMM Pro" : "DAMM V2"}${p.strategy ? ` · ${p.strategy}` : ""}`,
       `Kaynak: ${p.origin === "telegram" ? "Telegram" : p.origin === "panel" ? "Panel" : p.leaderId ? "Kopya" : "Cüzdanda bulundu"}${ageH !== null ? ` · ${ageH < 48 ? `${ageH.toFixed(1)} sa` : `${(ageH / 24).toFixed(1)} g`}` : ""}`,
       `Yatırılan: ${sol(v.invested)}`,
       `Değer: ${sol(v.value)}`,

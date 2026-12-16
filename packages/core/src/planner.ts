@@ -9,6 +9,8 @@ export interface PlannerSettings {
   sizing: SizingSettings;
   copyDlmmStrategies: Strategy[];
   copyDammV2: boolean;
+  /** DLMM Pro (beta): off unless the user turns it on. */
+  copyDlmmPro?: boolean;
   memeProtection: boolean;
   leaderPaused: boolean;
   followExitsWhilePaused: boolean;
@@ -70,7 +72,9 @@ export type SkipReason =
   | "low_balance"
   | "token_filter"
   | "token_blacklisted"
-  | "damm_live_not_supported";
+  | "damm_live_not_supported"
+  /** DLMM Pro copies run live only with DLMM_PRO_LIVE=1 (beta, off by default). */
+  | "dlmm_pro_live_not_supported";
 
 export type Plan =
   | { do: "skip"; kind: ActionKind; reason: SkipReason }
@@ -81,7 +85,7 @@ export type Plan =
    * bps applies to the whole position when `ranges` is absent (an explicit full-range remove);
    * with `ranges`, only those bins are touched, each with its own share.
    */
-  | { do: "remove"; bps: number; ranges?: Array<{ fromBinId: number; toBinId: number; bps: number }> }
+  | { do: "remove"; bps: number; ranges?: Array<{ fromBinId: number; toBinId: number; bps: number }>; proShares?: Array<{ lower: number; upper: number; bps: number }> }
   | { do: "close" }
   | { do: "claim" }
   /** Repeat the leader's full move: same withdrawals, same new range and shape, scaled to us. */
@@ -110,6 +114,8 @@ export function planCopy(a: LeaderAction, s: PlannerSettings, ours: OurPosition 
   if (s.leaderPaused && !(isExit && s.followExitsWhilePaused)) return skip("leader_paused");
   if (s.fundProtectionTripped && !isExit) return skip("fund_protection");
   if (a.protocol === "damm_v2" && !s.copyDammV2) return skip("pool_type_not_copied");
+  // Exits of an already-copied DLMM Pro position keep following even if the toggle is turned off later.
+  if (a.protocol === "dlmm_pro" && !s.copyDlmmPro && !(isExit && ours && ours.state !== "CLOSED")) return skip("pool_type_not_copied");
 
   if (isExit || a.kind === "rebalance") {
     if (!ours) return skip("position_not_copied");
@@ -207,6 +213,12 @@ export function planCopy(a: LeaderAction, s: PlannerSettings, ours: OurPosition 
  * - nothing readable → skip (a remove we can't read is never turned into a full withdraw).
  */
 function planRemove(a: LeaderAction, ours: OurPosition, skip: (r: SkipReason) => Plan): Plan {
+  if (a.protocol === "dlmm_pro") {
+    // Per tick-range shares, worked out by the executor from the leader's position (removed / (left + removed)).
+    const shares = (a.pro?.removeShares ?? []).filter((r) => r.bps > 0).map((r) => ({ ...r, bps: mirrorRemoveBps(r.bps) }));
+    if (!shares.length) return skip("remove_unresolved");
+    return { do: "remove", bps: Math.max(...shares.map((r) => r.bps)), proShares: shares };
+  }
   const rs = a.removeRanges.filter((r) => r.bps > 0);
   if (!rs.length) return skip("remove_unresolved");
   const whole = rs.filter((r) => r.minBinId === null || r.maxBinId === null);

@@ -9,7 +9,7 @@ import type { CopySettings, Leader, Strategy } from "@/lib/types";
 export const DEFAULT_SETTINGS: CopySettings = {
   sizing: { mode: "percent_of_leader", percent: 100, fixedSol: null, maxPerTxSol: null, maxPerPositionSol: null },
   exit: { withLeader: true, followExitsWhilePaused: false, takeProfitPct: 10, stopLossPct: 10, trailingStopPct: null, slBouncePct: null, hardStopPct: null, oorAboveMinutes: null, currency: "sol" },
-  copy: { dlmmStrategies: ["spot", "curve", "bid_ask", "custom"], dammV2: true },
+  copy: { dlmmStrategies: ["spot", "curve", "bid_ask", "custom"], dammV2: true, dlmmPro: false },
   protection: { memeProtection: true, smartTokenRetention: false, strHoldSeconds: 60, strSellOnDropPct: 5, strSellOnLeaderSell: true, minTokenAgeHours: null, minMarketCapUsd: null },
   management: { mode: "staged_flip", flipThresholdPct: 10, reshapeBins: 12, compoundMinutes: null, convertFeesToSol: false },
 };
@@ -84,7 +84,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
   const exitSum = [s.exit.takeProfitPct ? `TP %${s.exit.takeProfitPct}` : null, s.exit.stopLossPct ? `SL %${s.exit.stopLossPct}` : null, s.exit.trailingStopPct ? `iz süren %${s.exit.trailingStopPct}` : null, s.exit.slBouncePct ? `dipten +${s.exit.slBouncePct} puan` : null, s.exit.hardStopPct ? `kesin zarar durdur %${s.exit.hardStopPct}` : null, s.exit.oorAboveMinutes ? `aralık üstü ${s.exit.oorAboveMinutes} dk` : null]
     .filter(Boolean)
     .join(" · ") || "Sadece liderle çık";
-  const copySum = `DLMM: ${s.copy.dlmmStrategies.length === 4 ? "hepsi" : s.copy.dlmmStrategies.join(", ") || "hiçbiri"}${s.copy.dammV2 ? " · DAMM V2" : ""}`;
+  const copySum = `DLMM: ${s.copy.dlmmStrategies.length === 4 ? "hepsi" : s.copy.dlmmStrategies.join(", ") || "hiçbiri"}${s.copy.dammV2 ? " · DAMM V2" : ""}${s.copy.dlmmPro ? " · DLMM Pro" : ""}`;
   const protSum = [s.protection.memeProtection ? "Meme koruması" : null, s.protection.smartTokenRetention ? `Token tutma ${s.protection.strHoldSeconds} sn` : null].filter(Boolean).join(" · ") || "Kapalı";
   const mgmtSum = `${MODE_TR_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.sellStyle && s.management.sellStyle !== "above_price" ? ` · ${SELL_STYLE_TR[s.management.sellStyle]}` : ""}${s.management.compoundMinutes ? ` · ${s.management.convertFeesToSol ? "fee biriktir" : "compound"}` : ""}`;
 
@@ -208,6 +208,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
                   <SettingCard key={x.id} code={x.code} name={`DLMM ${x.label}`} on={s.copy.dlmmStrategies.includes(x.id)} onToggle={(on) => set("copy", { dlmmStrategies: on ? [...s.copy.dlmmStrategies, x.id] : s.copy.dlmmStrategies.filter((y) => y !== x.id) })} summary="Kopyalanır" desc={x.hint} open={false} onOpen={() => undefined} />
                 ))}
                 <SettingCard code="D2" name="DAMM V2" on={s.copy.dammV2} onToggle={(on) => set("copy", { dammV2: on })} summary="Kopyalanır" desc="Liderin DAMM V2 pozisyonları da kopyalanır." open={false} onOpen={() => undefined} />
+                <SettingCard code="DP" name="DLMM Pro (beta)" on={!!s.copy.dlmmPro} onToggle={(on) => set("copy", { dlmmPro: on })} summary={s.copy.dlmmPro ? "Kopyalanır" : "Kapalı"} desc="Liderin DLMM Pro pozisyonları da kopyalanır: aynı tick aralıkları, aynı oranda ekleme ve çekme, kapanışta hepsi çekilip kapatılır. Yeni program, varsayılan kapalı. Canlı işlem sunucuda ayrıca açılmadıkça sadece kayda yazılır." open={false} onOpen={() => undefined} />
               </div>
             )}
 
