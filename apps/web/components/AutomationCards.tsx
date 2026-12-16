@@ -132,13 +132,14 @@ const CARDS: CardDef[] = [
     group: "management",
     desc: "Fiyat aralığın dışına çıkınca bütün aralık fiyatın geldiği yere taşınır; genişlik aynı kalır, swap yapılmaz. Up: fiyat üstten çıkınca SOL yeni fiyatın hemen altına konur. Down: alttan çıkınca token yeni fiyatın hemen üstüne konur.",
     on: (v) => v.arMode !== "off",
-    toggle: (_v, on) => ({ arMode: on ? "up" : "off" }),
+    // Turned on: HawkFi Heart Attack Ping Pong values (Down only, no buffer, 0 min cooldown, Bid-Ask).
+    toggle: (_v, on) => (on ? { arMode: "down", arBufferBins: 0, arCooldownMinutes: 0, arShape: "bid_ask" } : { arMode: "off" }),
     summary: (v) => (v.arMode === "off" ? "" : `${AR_MODES.find((m) => m.id === v.arMode)?.name}${v.arCooldownMinutes ? ` · ${v.arCooldownMinutes} dk` : ""}`),
     body: (v, set) => (
       <>
         <label className="field">
           Yön
-          <select value={v.arMode === "off" ? "up" : v.arMode} onChange={(e) => set({ arMode: e.target.value as ArMode })}>{AR_MODES.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
+          <select value={v.arMode === "off" ? "down" : v.arMode} onChange={(e) => set({ arMode: e.target.value as ArMode })}>{AR_MODES.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
           <Rec hawk v="Sadece aşağı">HawkFi'nin bid-ask flip modeli (Heart Attack Ping Pong) böyle. Hassas hibrit modelinde (Precision Hybrid + Rebalance) Yukarı ya da aşağı.</Rec>
         </label>
         <label className="field">
