@@ -18,7 +18,7 @@ export function PairCell({ p }: { p: PfPosition }) {
       </div>
       <div className="pair-text">
         <div className="pair-top">
-          <a className="pair-name" href={`https://app.meteora.ag/${p.protocol === "dlmm" ? "dlmm" : "dammv2"}/${p.pool}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          <a className="pair-name" href={`https://app.meteora.ag/${p.protocol === "damm_v2" ? "dammv2" : "dlmm"}/${p.pool}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
             {sym} / SOL
           </a>
           <span className={`src src-${p.source}`} title={p.source === "auto" ? `Liderden kopyalandı${p.leaderLabel ? `: ${p.leaderLabel}` : ""}` : "Senin açtığın ya da cüzdanda bulunan pozisyon"}>
@@ -30,11 +30,23 @@ export function PairCell({ p }: { p: PfPosition }) {
               {p.leftoverClosing ? "Kapatılıyor…" : "Zincirde açık kaldı"}
             </span>
           )}
+          {p.notOnChain && (
+            <span className="src src-dry" title="Bu kopya için bot cüzdanında zincirde bir pozisyon yok (açılış gönderilmedi ya da yarıda kaldı). Okunacak bir şey olmadığı için değer, fee, PnL ve aralık boş; TP/SL ve rebalance bu satırda çalışmaz. Gösterilen adres liderin pozisyonu.">
+              Zincirde yok
+            </span>
+          )}
+          {p.unread && <span className="src src-dry" title="Pozisyon zincirde var, ilk okuma bekleniyor (genelde 30 sn içinde).">Okunuyor…</span>}
           {p.token?.holders !== null && p.token?.holders !== undefined && p.token.holders < 100 && <span className="warn-ico" title={`Çok az holder: ${p.token.holders}`}>⚠</span>}
         </div>
         <div className="pair-sub">
-          <span className="proto">{p.protocol === "dlmm" ? "DLMM" : "DAMM V2"}</span>
-          <span className="mono muted">{p.position ? short(p.position, 6) : p.leaderPosition ? short(p.leaderPosition, 6) : "—"}</span>
+          <span className="proto">{p.protocol === "dlmm" ? "DLMM" : p.protocol === "dlmm_pro" ? "DLMM Pro" : "DAMM V2"}</span>
+          {p.position ? (
+            <span className="mono muted">{short(p.position, 6)}</span>
+          ) : p.leaderPosition ? (
+            <span className="mono muted" title="Bizim pozisyon adresimiz yok; bu, liderin pozisyonu">lider {short(p.leaderPosition, 6)}</span>
+          ) : (
+            <span className="mono muted">—</span>
+          )}
           {p.strategy && <span className="muted">{STRAT[p.strategy] ?? p.strategy}</span>}
           {p.flips ? <span className="muted">· {p.flips} flip</span> : null}
         </div>

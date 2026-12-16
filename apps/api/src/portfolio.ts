@@ -67,6 +67,11 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       pool: p.pool,
       position: p.ourPosition,
       leaderPosition: p.leaderPosition,
+      // Live row with no position of ours on chain (the copy was never opened / its account is unknown):
+      // nothing to read, so value, fee, PnL and range stay empty. Shown as such instead of "—" everywhere.
+      notOnChain: !p.dryRun && p.state !== "CLOSED" && !p.ourPosition,
+      // Ours exists but the manager hasn't read it yet (first reads come within ~30 s of opening).
+      unread: !p.dryRun && p.state !== "CLOSED" && !!p.ourPosition && p.currentValueSol === null,
       source: p.leaderId ? "auto" : "manual",
       leaderLabel: label,
       dryRun: p.dryRun,

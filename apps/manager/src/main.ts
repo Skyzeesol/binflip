@@ -3,7 +3,7 @@ import { SmartLpIndexer } from "./smartLp.js";
 import { syncLedgers } from "./ledgerSync.js";
 import { AdoptionGate, creationSignature } from "./adopt.js";
 import { Redis } from "ioredis";
-import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { PublicKey } from "@solana/web3.js";
 import {
   DlmmTxBuilder,
@@ -155,6 +155,8 @@ await runService("manager", async ({ config, log }) => {
     bgStops.push(background("ledger sync", 30_000, 15_000, () => syncLedgers(db, rpc, builder, log)));
     // Positions we recorded as CLOSED whose account is still on chain (rent + unclaimed fees left behind).
     bgStops.push(background("leftover check", 10 * 60_000, 60_000, () => checkLeftovers(db, builder, log, notifyFn)));
+    // Open rows with no position of ours on chain: nothing to manage, close the record (once, with a notice).
+    bgStops.push(background("unopened check", 120_000, 30_000, () => closeUnopened(db, log, notifyFn)));
     // Cleanup requests from the CLI (position:close-leftover) → the executor, which holds the key.
     bgStops.push(
       background("leftover requests", 60_000, 20_000, async () => {
@@ -720,6 +722,39 @@ async function manageDammLive(db: Db, management: Queue<ManagementJob>, log: Log
       log.info({ position: pos.id, reason: d.reason, pnlBps: d.pnlBps }, "damm exit queued");
     } catch (err) {
       log.warn({ position: pos.id, err: (err as Error).message }, "damm position read failed");
+    }
+  }
+}
+
+/**
+ * A live row that says open (ACTIVE / OPENING / HOLDING) but has no position address of ours: no copy was ever
+ * created on chain for it (or the open never recorded its account). The manager can't read it, so the panel showed
+ * "—" for value, fee, PnL and range, and TP/SL/rebalance could never run on it. After 10 min with nothing in flight
+ * (DAMM V2 / DLMM Pro first fundings and empty-open checks finish well before that) the record is closed.
+ */
+export const UNOPENED_GRACE_MS = 10 * 60_000;
+async function closeUnopened(db: Db, log: Logger, notify: (userId: string, text: string) => Promise<void>) {
+  const old = new Date(Date.now() - UNOPENED_GRACE_MS);
+  const rows = await db
+    .select({ id: schema.positions.id, userId: schema.positions.userId, pool: schema.positions.pool, leaderPosition: schema.positions.leaderPosition, depositedSol: schema.positions.depositedSol })
+    .from(schema.positions)
+    .where(and(eq(schema.positions.dryRun, false), inArray(schema.positions.state, ["ACTIVE", "OPENING", "HOLDING"]), isNull(schema.positions.ourPosition), lt(schema.positions.createdAt, old)));
+  for (const r of rows) {
+    const [busy] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.txs)
+      .where(and(eq(schema.txs.positionId, r.id), inArray(schema.txs.status, ["planned", "submitted"]), gte(schema.txs.createdAt, new Date(Date.now() - 30 * 60_000))));
+    if ((busy?.n ?? 0) > 0) continue;
+    // An empty ledger (written after the close) = "never held liquidity": not listed as a closed position, and its
+    // PnL is 0, not "0 − deposited" (a false loss in Historical, Analysis and fund protection).
+    const closedAt = new Date();
+    await db
+      .update(schema.positions)
+      .set({ state: "CLOSED", closedAt, closeReason: "not_opened_on_chain", currentValueSol: "0", ledger: { in: 0, out: 0, fee: 0, sigs: {}, at: closedAt.getTime() + 1 } })
+      .where(and(eq(schema.positions.id, r.id), isNull(schema.positions.ourPosition)));
+    log.warn({ position: r.id, leaderPosition: r.leaderPosition }, "open record without an on-chain position closed");
+    if (r.depositedSol > 0n) {
+      await notify(r.userId, `⚠️ Açık görünen bir kopyanın zincirde pozisyonu yoktu (havuz ${r.pool.slice(0, 6)}…, lider pozisyonu ${r.leaderPosition?.slice(0, 6) ?? "?"}…). Bot cüzdanından bu kopya için para çıkmadı; kayıt kapatıldı. Copy Logs'ta bu açılışın nedenine bakabilirsin.`);
     }
   }
 }

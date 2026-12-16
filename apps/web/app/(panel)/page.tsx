@@ -231,7 +231,7 @@ export default function OverviewPage() {
                 <div className="pos-name">
                   <b>{p.token?.symbol ?? short(p.pool)}</b>
                   <span className="muted small">
-                    {p.source === "auto" ? p.leaderLabel ?? "Copy" : "Manual"} · {p.protocol === "dlmm" ? "DLMM" : "DAMM V2"}
+                    {p.source === "auto" ? p.leaderLabel ?? "Copy" : "Manual"} · {p.protocol === "dlmm" ? "DLMM" : p.protocol === "dlmm_pro" ? "DLMM Pro" : "DAMM V2"}
                   </span>
                 </div>
                 <RangePill p={p} />

@@ -112,10 +112,14 @@ export interface PfToken {
 
 export interface PfPosition {
   id: string;
-  protocol: "dlmm" | "damm_v2";
+  protocol: "dlmm" | "damm_v2" | "dlmm_pro";
   pool: string;
   position: string | null;
   leaderPosition: string | null;
+  /** Live row with no position of ours on chain: nothing to read (value/fee/range empty). */
+  notOnChain?: boolean;
+  /** Ours exists, not read by the manager yet. */
+  unread?: boolean;
   source: "auto" | "manual";
   leaderLabel: string | null;
   dryRun: boolean;
