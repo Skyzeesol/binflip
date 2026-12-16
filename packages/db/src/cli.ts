@@ -66,6 +66,7 @@ const { values: o } = parseArgs({
     "flip-threshold": { type: "string" },
     compound: { type: "string" },
     reason: { type: "string" },
+    position: { type: "string" },
     off: { type: "boolean", default: false },
   },
 });
@@ -296,8 +297,34 @@ try {
       console.log(cmd === "kill" ? "KILL SWITCH ON: no new opens/adds (exits still follow leaders)" : "kill switch off");
       break;
     }
+    case "position:close-leftover": {
+      // A position recorded CLOSED whose account is still on chain (rent + unclaimed fees). Only queues the
+      // request: the executor re-checks the chain, claims, closes and verifies; nothing is signed here.
+      const u = await owner();
+      if (!o.position) throw new Error("--position <position account address> is required");
+      const [pos] = await db
+        .select()
+        .from(schema.positions)
+        .where(and(eq(schema.positions.userId, u.id), eq(schema.positions.ourPosition, o.position), eq(schema.positions.dryRun, false)));
+      if (!pos) throw new Error(`no live position with address ${o.position} in our records`);
+      if (pos.state !== "CLOSED") throw new Error(`position is ${pos.state}, not CLOSED: close it from the panel instead`);
+      if (pos.protocol !== "dlmm") throw new Error("only DLMM positions");
+      const key = `leftover_${o.position}`;
+      if (!o.yes) {
+        console.log(`Will claim the fees and close ${o.position} (pool ${pos.pool}), recorded CLOSED at ${pos.closedAt?.toISOString()}.`);
+        console.log("The rent and fees go to the bot wallet; token fees are sold to SOL. Run again with --yes to queue it.");
+        break;
+      }
+      const [t] = await db
+        .insert(schema.txs)
+        .values({ userId: u.id, positionId: pos.id, idempotencyKey: key, kind: "close", status: "planned", reason: "leftover_cleanup", dryRun: false })
+        .onConflictDoNothing()
+        .returning({ id: schema.txs.id });
+      console.log(t ? `queued: ${o.position} (the bot picks it up within ~1 min; Telegram reports the result)` : `already requested: ${o.position}`);
+      break;
+    }
     default:
-      console.log("commands: user:init, leader:add, leader:list, leader:pause, leader:resume, leader:remove, wallet:create, risk:show, risk:set, kill, unkill, manual:set, manual:show");
+      console.log("commands: position:close-leftover, user:init, leader:add, leader:list, leader:pause, leader:resume, leader:remove, wallet:create, risk:show, risk:set, kill, unkill, manual:set, manual:show");
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (err) {

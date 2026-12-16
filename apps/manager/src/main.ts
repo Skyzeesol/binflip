@@ -153,6 +153,19 @@ await runService("manager", async ({ config, log }) => {
     bgStops.push(background("ledger sync", 30_000, 15_000, () => syncLedgers(db, rpc, builder, log)));
     // Positions we recorded as CLOSED whose account is still on chain (rent + unclaimed fees left behind).
     bgStops.push(background("leftover check", 10 * 60_000, 60_000, () => checkLeftovers(db, builder, log, notifyFn)));
+    // Cleanup requests from the CLI (position:close-leftover) → the executor, which holds the key.
+    bgStops.push(
+      background("leftover requests", 60_000, 20_000, async () => {
+        const reqs = await db
+          .select({ id: schema.txs.id, positionId: schema.txs.positionId })
+          .from(schema.txs)
+          .where(and(eq(schema.txs.reason, "leftover_cleanup"), eq(schema.txs.status, "planned"), eq(schema.txs.dryRun, false)));
+        for (const r of reqs) {
+          if (!r.positionId) continue;
+          await management.add("manage", { positionId: r.positionId, kind: "close", reason: "leftover_cleanup", activeId: 0 }, { jobId: `leftover_${r.id}`, attempts: 1, removeOnComplete: { age: 86_400 }, removeOnFail: { age: 86_400 } });
+        }
+      }),
+    );
   }
 
   // Smart LP index (market data for the removed Smart LP / Discover pages). Off by default since the pages
@@ -718,7 +731,7 @@ async function checkLeftovers(db: Db, builder: DlmmTxBuilder, log: Logger, notif
       const r = batch[k]!;
       leftoverWarned.add(r.position!);
       log.warn({ position: r.id, account: r.position, lamports: info.lamports }, "closed position is still open on chain");
-      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir; kapatmak için onayınız gerekir.`);
+      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir. Kapatmak için sunucuda: docker compose run --rm migrate node packages/db/dist/cli.js position:close-leftover --position ${r.position} --yes`);
     }
   }
 }

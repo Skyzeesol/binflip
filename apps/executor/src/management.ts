@@ -114,6 +114,7 @@ export function startManagement(p: {
       .where(eq(schema.positions.id, j.positionId));
     if (!row) return { skipped: "missing" };
     const { positions: pos, copy_settings: copySet, leaders: leader } = row;
+    if (j.reason === "leftover_cleanup") return closeLeftover(pos, leader?.label ?? "manuel");
     // Positions the user opened themselves follow manual_settings instead of a leader's copy settings.
     const manual = pos.leaderId ? null : (await db.select().from(schema.manualSettings).where(eq(schema.manualSettings.userId, pos.userId)))[0];
     if (!pos.leaderId && pos.origin !== "panel" && pos.origin !== "telegram" && manual && !manual.enabled) return { skipped: "manual_off" };
@@ -454,6 +455,56 @@ export function startManagement(p: {
     const what = ar.direction === "up" ? `${(Number(amount) / 1e9).toFixed(4)} SOL fiyatın altına` : "token fiyatın üstüne";
     await notify(pos.userId, `[CANLI] ${label}: Auto-rebalance ${ar.direction === "up" ? "yukarı" : "aşağı"} yapıldı (${ar.signatures.length} işlem); aralık ${ar.from}..${ar.to} bin'lerine taşındı, ${what} kondu (${ar.shape}, swap yok).${leftover > 0n ? " Fiyat yeni aralığı da geçtiği için token SOL'e çevrilmek üzere kuyrukta." : ""}`);
     return { rebalanced: true };
+  }
+
+  /**
+   * position:close-leftover: a position recorded CLOSED whose account is still on chain (an emptied position
+   * whose close_position_if_empty did nothing because fees were unclaimed). Claim + close, then verify it is gone.
+   */
+  async function closeLeftover(pos: typeof schema.positions.$inferSelect, label: string) {
+    const [t] = await db
+      .select()
+      .from(schema.txs)
+      .where(and(eq(schema.txs.positionId, pos.id), eq(schema.txs.reason, "leftover_cleanup"), eq(schema.txs.status, "planned")));
+    if (!t) return { skipped: "no_request" };
+    const save = (v: Partial<typeof schema.txs.$inferInsert>) => db.update(schema.txs).set(v).where(eq(schema.txs.id, t.id));
+    if (pos.state !== "CLOSED" || pos.dryRun || pos.protocol !== "dlmm" || !pos.ourPosition) {
+      await save({ status: "skipped", error: `not a closed live DLMM position (${pos.state})` });
+      return { skipped: "not_applicable" };
+    }
+    const account = new PublicKey(pos.ourPosition);
+    const before = await builder.connection.getAccountInfo(account, "confirmed");
+    if (!before) {
+      await save({ status: "skipped", error: "account already closed" });
+      await notify(pos.userId, `${label}: ${pos.ourPosition} zaten kapalı, işlem gerekmedi.`);
+      return { skipped: "already_closed" };
+    }
+    const info = await builder.poolInfo(pos.pool);
+    const tokenMint = info.mintY === WSOL_MINT ? info.mintX : info.mintY;
+    const solBefore = await builder.connection.getBalance(builder.owner, "confirmed");
+    const tokenBefore = await builder.tokenBalance(tokenMint);
+    const sigs: string[] = [];
+    const built = await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true });
+    for (const [i, tx] of built.txs.entries()) {
+      await sender.send(tx, built.extraSigners.get(i) ?? [], opts(async (sig) => {
+        sigs.push(sig);
+        await save({ status: "submitted", signature: sig, plan: { signatures: sigs } as never });
+      }));
+    }
+    const after = await builder.connection.getAccountInfo(account, "confirmed");
+    const solGain = (await builder.connection.getBalance(builder.owner, "confirmed")) - solBefore;
+    const tokenIn = (await builder.tokenBalance(tokenMint)) - tokenBefore;
+    if (after) {
+      await save({ status: "failed", error: "account still open after claim + close" });
+      await notify(pos.userId, `⚠️ ${label}: ${pos.ourPosition} için claim + kapatma gönderildi (${sigs.join(", ")}) ama hesap hâlâ açık. Elle kontrol edin.`);
+      return { failed: true };
+    }
+    await save({ status: "confirmed", solDelta: BigInt(solGain), plan: { signatures: sigs } as never });
+    if (tokenIn > 0n) await p.swapback.enqueue({ userId: pos.userId, key: t.id, leaderEventId: null, positionId: pos.id, mint: tokenMint, pool: pos.pool, amount: tokenIn.toString(), label });
+    // The chain ledger re-reads this position (its claim now counts in the portfolio numbers).
+    await db.update(schema.positions).set({ ledger: null }).where(eq(schema.positions.id, pos.id));
+    await notify(pos.userId, `[CANLI] ${label}: kapanmamış pozisyon ${pos.ourPosition} kapatıldı (claim + close, ${sigs.length} işlem). Cüzdana ${(solGain / 1e9).toFixed(4)} SOL döndü${tokenIn > 0n ? ", token fee'leri SOL'e çevrilmek üzere kuyrukta" : ""}.`);
+    return { closedLeftover: true };
   }
 
   /** LP Agent: an empty copy whose funding never came is closed after ~1 minute; the rent comes back. */
