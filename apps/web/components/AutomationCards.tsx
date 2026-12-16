@@ -66,7 +66,8 @@ interface CardDef {
   on: (v: AutoConfig) => boolean;
   toggle: (v: AutoConfig, on: boolean) => Partial<AutoConfig>;
   summary: (v: AutoConfig) => string;
-  body: (v: AutoConfig, set: Patch) => ReactNode;
+  /** Settings shown under "+"; a card without one is just an on/off switch. */
+  body?: (v: AutoConfig, set: Patch) => ReactNode;
   group: "management" | "exits";
 }
 
@@ -167,33 +168,20 @@ const CARDS: CardDef[] = [
     code: "AC",
     name: "Otomatik compound",
     group: "management",
-    desc: "Biriken fee'ler bu aralıkla claim edilip pozisyona geri eklenir. Fee'ler işlem ücretine değmeyecek kadar azsa beklenir. Fee biriktirme (AA) ile aynı anda açık olamaz.",
+    desc: "Fee'ler işlem ücretine değecek kadar birikince (en az 0,02 SOL ve taşıma maliyetinin 10 katı) claim edilip pozisyona geri eklenir. Süre yok, HawkFi gibi koşul sağlanınca yapılır. Fee biriktirme (AA) ile aynı anda açık olamaz.",
     on: (v) => v.compoundMinutes !== null && !v.accumulateFees,
+    // compoundMinutes is only an on/off flag now (no interval, as in HawkFi).
     toggle: (v, on) => (on ? { compoundMinutes: v.compoundMinutes ?? 60, accumulateFees: false } : { compoundMinutes: null }),
-    summary: (v) => (v.compoundMinutes === null ? "" : `${v.compoundMinutes} dk`),
-    body: (v, set) => (
-      <label className="field">
-        Aralık (dk)
-        <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
-        <Rec v="60 dk">HawkFi'de aralık ayarı yok (koşul sağlanınca yapıyor). Fee'ler en az 0,02 SOL olmadan zaten claim edilmez.</Rec>
-      </label>
-    ),
+    summary: (v) => (v.compoundMinutes === null ? "" : "eşik aşılınca"),
   },
   {
     code: "AA",
     name: "Fee'leri SOL olarak biriktir",
     group: "management",
-    desc: "Biriken fee'ler bu aralıkla claim edilir, token fee'leri SOL'e satılır ve SOL bot cüzdanında birikir (pozisyona eklenmez). Otomatik compound (AC) ile aynı anda açık olamaz.",
+    desc: "Fee'ler işlem ücretine değecek kadar birikince (en az 0,02 SOL) claim edilir, token fee'leri SOL'e satılır ve SOL bot cüzdanında birikir (pozisyona eklenmez). Süre yok, HawkFi gibi koşul sağlanınca yapılır. Otomatik compound (AC) ile aynı anda açık olamaz.",
     on: (v) => v.compoundMinutes !== null && v.accumulateFees,
     toggle: (v, on) => (on ? { compoundMinutes: v.compoundMinutes ?? 60, accumulateFees: true } : { compoundMinutes: null, accumulateFees: false }),
-    summary: (v) => (v.compoundMinutes === null ? "" : `${v.compoundMinutes} dk · SOL`),
-    body: (v, set) => (
-      <label className="field">
-        Aralık (dk)
-        <input type="number" min={5} value={v.compoundMinutes ?? 60} onChange={(e) => set({ compoundMinutes: Math.max(5, Math.round(Number(e.target.value) || 60)) })} />
-        <Rec v="60 dk">HawkFi'de aralık ayarı yok (koşul sağlanınca yapıyor). Fee'ler en az 0,02 SOL olmadan zaten claim edilmez.</Rec>
-      </label>
-    ),
+    summary: (v) => (v.compoundMinutes === null ? "" : "eşik aşılınca · SOL"),
   },
   {
     code: "TP",
@@ -362,7 +350,7 @@ export function AutomationCards({ value, onChange, groups = ["management", "exit
           open={open === c.code}
           onOpen={(o) => setOpen(o ? c.code : null)}
         >
-          {c.body(value, set)}
+          {c.body?.(value, set)}
         </SettingCard>
       ))}
     </div>

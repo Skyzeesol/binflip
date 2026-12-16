@@ -38,6 +38,7 @@ import {
   exitStateFrom,
   pnlBps,
   shouldCompound,
+  COMPOUND_MIN_GAP_MS,
   DammTxBuilder,
   evaluateFundProtection,
   valueInY,
@@ -468,7 +469,8 @@ async function manageLive(
     if (settling || raw.do === "close") return;
     const c = shouldCompound({ feeX, feeY, activeId, binStep, lastCompoundAt: pos.lastCompoundAt, openedAt: pos.openedAt, intervalMinutes: compoundMinutes, minLamports: compoundMin, widthBins: state.upperBinId - state.lowerBinId + 1, priorityMicroLamports: PRIORITY });
     if (c.do === "compound") {
-      const slot = Math.floor(Date.now() / (compoundMinutes! * 60_000));
+      // No interval (HawkFi): one job per 5-min slot, so a claim/compound is never queued twice in a row.
+      const slot = Math.floor(Date.now() / COMPOUND_MIN_GAP_MS);
       if (pos.feeMode === "sell") {
         // "Fee'leri sürekli sat": claim and sell the token fees to SOL instead of compounding.
         await management.add("manage", { positionId: pos.id, kind: "claim", reason: "auto_claim_sell", activeId, manual: true, swapToSol: true }, { jobId: `mgmt_${pos.id}_claim_${slot}`, attempts: 2, backoff: { type: "exponential", delay: 5_000 }, removeOnComplete: { age: 86_400 } });

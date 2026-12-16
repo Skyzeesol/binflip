@@ -251,7 +251,7 @@ export class OpenWizard {
       `• Miktar: ${s.amountSol} SOL`,
       dlmm ? `• Aralık: fiyattan %${-(s.lowerPct ?? -50)} aşağıya kadar (sadece SOL)` : "• DAMM V2: SOL'ün yarısı token'a çevrilip eklenir",
       dlmm ? `• Strateji: ${STRAT[s.strategy ?? "bid_ask"]}` : null,
-      `• Fee'ler: ${s.feeMode === "sell" ? "sürekli SOL'e satılır" : "auto-compound"} (60 dk'da bir, eşik aşılınca)`,
+      `• Fee'ler: ${s.feeMode === "sell" ? "sürekli SOL'e satılır" : "auto-compound"} (fee'ler eşiği aşınca)`,
       dlmm ? `• Yönetim: ${MODE[s.managementMode ?? "staged_flip"]}${s.flipPct ? ` (eşik %${s.flipPct})` : ""}${s.reshapeBins ? ` (${s.reshapeBins} bin'de reshape)` : ""}` : null,
       `• TP / SL: ${s.exits === undefined ? "Ayarlar'daki Auto TP/SL" : s.exits === null ? "kapalı" : `TP %${s.exits.tp} · SL %${s.exits.sl}`}`,
       "",

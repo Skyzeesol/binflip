@@ -86,7 +86,7 @@ export function CopyDialog({ leader, onClose, onSaved, initialAddress = "" }: { 
     .join(" · ") || "Sadece liderle çık";
   const copySum = `DLMM: ${s.copy.dlmmStrategies.length === 4 ? "hepsi" : s.copy.dlmmStrategies.join(", ") || "hiçbiri"}${s.copy.dammV2 ? " · DAMM V2" : ""}`;
   const protSum = [s.protection.memeProtection ? "Meme koruması" : null, s.protection.smartTokenRetention ? `Token tutma ${s.protection.strHoldSeconds} sn` : null].filter(Boolean).join(" · ") || "Kapalı";
-  const mgmtSum = `${MODE_TR_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.sellStyle && s.management.sellStyle !== "above_price" ? ` · ${SELL_STYLE_TR[s.management.sellStyle]}` : ""}${s.management.compoundMinutes ? ` · ${s.management.convertFeesToSol ? "fee biriktir" : "compound"} ${s.management.compoundMinutes} dk` : ""}`;
+  const mgmtSum = `${MODE_TR_TR[s.management.mode]}${s.management.mode === "staged_flip" ? ` %${s.management.flipThresholdPct}` : s.management.mode === "precision_hybrid" ? ` ${s.management.reshapeBins ?? 12} bin` : ""}${s.management.sellStyle && s.management.sellStyle !== "above_price" ? ` · ${SELL_STYLE_TR[s.management.sellStyle]}` : ""}${s.management.compoundMinutes ? ` · ${s.management.convertFeesToSol ? "fee biriktir" : "compound"}` : ""}`;
 
   const steps = [
     { title: "Boyut", sum: sizeSum, desc: "Liderin her pozisyonunun ne kadarını kopyalayacağın." },

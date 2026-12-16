@@ -163,7 +163,6 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
   const [flip, setFlip] = useState("10");
   const [sellStyle, setSellStyle] = useState<SellStyle>("above_price");
   const [feeMode, setFeeMode] = useState<"compound" | "sell" | "hold">("compound");
-  const [interval, setInterval_] = useState("60");
   const [tp, setTp] = useState("");
   const [sl, setSl] = useState("");
   const [tr, setTr] = useState("");
@@ -230,7 +229,8 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
         sellStyle: mode === "staged_flip" || mode === "bottom_flip" ? sellStyle : undefined,
         reshapeBins: mode === "precision_hybrid" ? Math.min(51, Math.max(1, Math.round(Number(reshape) || 12))) : undefined,
         feeMode,
-        compoundMinutes: feeMode === "hold" ? undefined : Number(interval),
+        // On/off only: no interval (as in HawkFi), it runs once the fees are worth moving.
+        compoundMinutes: feeMode === "hold" ? undefined : 60,
         takeProfitPct: num(tp),
         stopLossPct: num(sl),
         trailingPct: num(tr),
@@ -319,7 +319,6 @@ function CreatePanel(p: { address: string; protocol: "dlmm" | "damm_v2"; pool: P
           <button className={feeMode === "hold" ? "on" : ""} onClick={() => setFeeMode("hold")}>Hold</button>
         </div>
       </div>
-      {feeMode !== "hold" && <label className="field small">Interval (min, eşik aşılınca)<input type="number" min={5} value={interval} onChange={(e) => setInterval_(e.target.value)} /></label>}
       <div className="row3">
         <label className="field small">TP %<input type="number" placeholder="—" value={tp} onChange={(e) => setTp(e.target.value)} /></label>
         <label className="field small">SL %<input type="number" placeholder="—" value={sl} onChange={(e) => setSl(e.target.value)} /></label>

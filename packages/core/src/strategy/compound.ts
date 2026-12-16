@@ -8,7 +8,10 @@ export interface CompoundCheck {
   binStep: number;
   lastCompoundAt: Date | null;
   openedAt: Date | null;
-  /** copy_settings.compound_interval_minutes; null = auto-compound off. */
+  /**
+   * copy_settings.compound_interval_minutes / positions.compound_minutes: only an on/off flag now
+   * (null or ≤ 0 = off). HawkFi has no interval: it compounds whenever the condition is met.
+   */
   intervalMinutes: number | null;
   /** Don't compound less than this (lamports): each compound costs several tx fees. */
   minLamports: bigint;
@@ -25,6 +28,8 @@ const CHUNK_BINS = 70;
 const CU_PER_TX = 400_000;
 /** Fees must be worth at least this many times what moving them costs. */
 export const COMPOUND_COST_MULTIPLE = 10;
+/** Shortest gap between two compounds of one position: only a guard against retry loops, not a schedule. */
+export const COMPOUND_MIN_GAP_MS = 5 * 60_000;
 
 /**
  * What one compound costs in transaction fees (lamports): one claim and up to two adds (SOL below price,
@@ -41,16 +46,16 @@ export type CompoundDecision =
   | { do: "compound"; feesValueY: bigint };
 
 /**
- * HawkFi-style auto-compound: on every interval, claim fees and add them back
- * to the position — but only when they are worth more than `minLamports`,
- * so a quiet pool never pays fees to move dust.
+ * HawkFi-style auto-compound / auto-accumulate: no interval — whenever the unclaimed fees are worth
+ * more than `minLamports` (and 10× what moving them costs), claim them; a quiet pool never pays fees to move dust.
  */
 export function shouldCompound(c: CompoundCheck): CompoundDecision {
   const feesValueY = c.feeY + BigInt(Math.floor(Number(c.feeX) * binPrice(c.activeId, c.binStep)));
   if (c.intervalMinutes === null || c.intervalMinutes <= 0) return { do: "wait", reason: "off", feesValueY };
   const now = (c.now ?? new Date()).getTime();
   const since = (c.lastCompoundAt ?? c.openedAt)?.getTime() ?? 0;
-  if (now - since < c.intervalMinutes * 60_000) return { do: "wait", reason: "interval", feesValueY };
+  // No schedule (HawkFi AC/AA have none): compound as soon as the fees are worth it.
+  if (now - since < COMPOUND_MIN_GAP_MS) return { do: "wait", reason: "interval", feesValueY };
   // Never move fees worth less than 10× what moving them costs (wide positions take many transactions).
   const costFloor = c.widthBins ? BigInt(COMPOUND_COST_MULTIPLE * compoundCostLamports(c.widthBins, c.priorityMicroLamports ?? 0)) : 0n;
   const min = c.minLamports > costFloor ? c.minLamports : costFloor;

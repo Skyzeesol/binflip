@@ -20,7 +20,7 @@ import * as schema from "./schema.js";
  *   node packages/db/dist/cli.js leader:add --address <addr> --label <name> [--pct 50] [--max-per-tx 2]
  *        [--max-per-position 10] [--tp 5] [--sl 5] [--trailing 5] [--bounce 3] [--hard-stop 30] [--oor-above 60] [--no-damm] [--no-meme] [--strategies spot,curve,bid_ask,custom]
  *        [--mode mirror|staged_flip|bottom_flip|precision_hybrid] [--flip-threshold 10]   (flip threshold in %, default 10)
- *        [--compound 60]   (auto-compound every N minutes when fees ≥ COMPOUND_MIN_LAMPORTS; 0 = off)
+ *        [--compound 1]    (auto-compound on: whenever fees ≥ COMPOUND_MIN_LAMPORTS, no interval as in HawkFi; 0 = off)
  *   node packages/db/dist/cli.js leader:list
  *   node packages/db/dist/cli.js leader:pause|leader:resume|leader:remove --address <addr>
  *   node packages/db/dist/cli.js wallet:create --label agent [--out keystore/agent.json] [--passphrase-file secrets/keystore_passphrase]

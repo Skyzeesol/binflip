@@ -22,8 +22,10 @@ describe("shouldCompound", () => {
   it("is off without an interval", () => {
     expect(shouldCompound({ ...base, intervalMinutes: null })).toMatchObject({ do: "wait", reason: "off" });
   });
-  it("waits for the interval", () => {
-    expect(shouldCompound({ ...base, lastCompoundAt: new Date(now.getTime() - 30 * 60_000) })).toMatchObject({ reason: "interval" });
+  it("has no schedule: only a short guard between two compounds", () => {
+    // No schedule (HawkFi): 30 min after the last compound is fine, only a 5-min retry guard remains.
+    expect(shouldCompound({ ...base, lastCompoundAt: new Date(now.getTime() - 30 * 60_000) })).toMatchObject({ do: "compound" });
+    expect(shouldCompound({ ...base, lastCompoundAt: new Date(now.getTime() - 2 * 60_000) })).toMatchObject({ reason: "interval" });
   });
   it("skips dust: fees below the minimum are left to grow", () => {
     expect(shouldCompound({ ...base, feeY: SOL / 100n })).toMatchObject({ do: "wait", reason: "below_min" });
@@ -32,8 +34,9 @@ describe("shouldCompound", () => {
     // 0.01 SOL + 0.02 SOL worth of token at price 1 (bin 0) = 0.03 SOL ≥ 0.02
     expect(shouldCompound({ ...base, feeY: SOL / 100n, feeX: SOL / 50n })).toMatchObject({ do: "compound", feesValueY: 30_000_000n });
   });
-  it("first compound is measured from the open", () => {
-    expect(shouldCompound({ ...base, lastCompoundAt: null, openedAt: new Date(now.getTime() - 10 * 60_000) })).toMatchObject({ reason: "interval" });
+  it("first compound can come soon after the open (only the 5-min guard)", () => {
+    expect(shouldCompound({ ...base, lastCompoundAt: null, openedAt: new Date(now.getTime() - 10 * 60_000) })).toMatchObject({ do: "compound" });
+    expect(shouldCompound({ ...base, lastCompoundAt: null, openedAt: new Date(now.getTime() - 3 * 60_000) })).toMatchObject({ reason: "interval" });
   });
 });
 
