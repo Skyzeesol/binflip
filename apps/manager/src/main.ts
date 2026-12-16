@@ -151,6 +151,8 @@ await runService("manager", async ({ config, log }) => {
     bgStops.push(background("discovery", 120_000, 5_000, () => discoverManual(db, builder, log, notifyFn)));
     // Each position's real in / out / fees from its own transactions (portfolio numbers).
     bgStops.push(background("ledger sync", 30_000, 15_000, () => syncLedgers(db, rpc, builder, log)));
+    // Positions we recorded as CLOSED whose account is still on chain (rent + unclaimed fees left behind).
+    bgStops.push(background("leftover check", 10 * 60_000, 60_000, () => checkLeftovers(db, builder, log, notifyFn)));
   }
 
   // Smart LP index (market data for the removed Smart LP / Discover pages). Off by default since the pages
@@ -694,3 +696,29 @@ async function manageDammLive(db: Db, management: Queue<ManagementJob>, log: Log
   }
 }
 
+/**
+ * A close that did not close: close_position_if_empty succeeds without closing while fees are unclaimed, so the
+ * account (rent + fees) stayed on chain while our record said CLOSED, out of every list. Warn once per position.
+ */
+const leftoverWarned = new Set<string>();
+async function checkLeftovers(db: Db, builder: DlmmTxBuilder, log: Logger, notify: (userId: string, text: string) => Promise<void>) {
+  const since = new Date(Date.now() - 7 * 86_400_000);
+  const settled = new Date(Date.now() - 5 * 60_000);
+  const rows = (
+    await db
+      .select({ id: schema.positions.id, userId: schema.positions.userId, pool: schema.positions.pool, position: schema.positions.ourPosition, closedAt: schema.positions.closedAt })
+      .from(schema.positions)
+      .where(and(eq(schema.positions.state, "CLOSED"), eq(schema.positions.dryRun, false), eq(schema.positions.protocol, "dlmm"), gte(schema.positions.closedAt, since), lt(schema.positions.closedAt, settled)))
+  ).filter((r) => r.position && !leftoverWarned.has(r.position));
+  for (let i = 0; i < rows.length; i += 100) {
+    const batch = rows.slice(i, i + 100);
+    const infos = await builder.connection.getMultipleAccountsInfo(batch.map((r) => new PublicKey(r.position!)), "confirmed");
+    for (const [k, info] of infos.entries()) {
+      if (!info) continue;
+      const r = batch[k]!;
+      leftoverWarned.add(r.position!);
+      log.warn({ position: r.id, account: r.position, lamports: info.lamports }, "closed position is still open on chain");
+      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir; kapatmak için onayınız gerekir.`);
+    }
+  }
+}

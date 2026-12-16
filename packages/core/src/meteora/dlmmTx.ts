@@ -206,6 +206,15 @@ export class DlmmTxBuilder {
     const hasLiquidity = pos.positionData.positionBinData.some((b) => b.positionLiquidity !== "0");
     if (!hasLiquidity) {
       if (!p.close) return { txs: [], extraSigners: new Map(), position: p.position };
+      // Liquidity already out (the leader removed first and closes in a later tx). close_position_if_empty
+      // succeeds WITHOUT closing while fees are unclaimed, so the account (rent + fees) stayed open on chain
+      // while our record said CLOSED. Claim first: the SDK's claim-and-close path handles an empty position.
+      const pd = pos.positionData;
+      const hasFees = !pd.feeX.isZero() || !pd.feeY.isZero() || !pd.rewardOne.isZero() || !pd.rewardTwo.isZero();
+      if (hasFees) {
+        const txs = await d.removeLiquidity({ user: this.owner, position: pos.publicKey, fromBinId: pd.lowerBinId, toBinId: pd.upperBinId, bps: new BN(10_000), shouldClaimAndClose: true });
+        return { txs, extraSigners: new Map(), position: p.position };
+      }
       const tx = await d.closePositionIfEmpty({ owner: this.owner, position: pos });
       return { txs: [tx], extraSigners: new Map(), position: p.position };
     }
