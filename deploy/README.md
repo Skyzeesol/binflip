@@ -278,3 +278,18 @@ Yedekler `~/binflip-data/backups` altında 14 gün tutulur. Ara sıra bilgisayar
 | Executor "keystore" hatası | `keystore/` ve `secrets/` sahibi uid 1000 mi? (`ls -ln`) |
 | RPC 401/403 | Helius anahtarı URL'de `?api-key=` olarak mı? |
 | Disk doldu | `docker system prune -af` (eski imajları siler) |
+
+
+## Kapanmamış pozisyonlar
+
+Kayıtta kapalı görünen ama zincirde açık kalan (ya da kayıtta hiç olmayan) bot pozisyonlarını listele:
+
+```bash
+docker compose exec manager node packages/db/dist/cli.js position:leftovers
+```
+
+Listede yazan komutla kapat (bot fee'leri claim eder, kapatır, sonucu Telegram'a yazar):
+
+```bash
+docker compose exec manager node packages/db/dist/cli.js position:close-leftover --position <ADRES> --yes
+```

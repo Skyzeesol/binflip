@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { Keypair } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { and, eq, sql } from "drizzle-orm";
-import { MIN_PASSWORD_LENGTH, encryptKeypair, hashPassword, readPassphraseFile } from "@binflip/core";
+import { DlmmTxBuilder, MIN_PASSWORD_LENGTH, encryptKeypair, hashPassword, readPassphraseFile } from "@binflip/core";
 import { createDb } from "./client.js";
 import * as schema from "./schema.js";
 
@@ -67,6 +67,7 @@ const { values: o } = parseArgs({
     compound: { type: "string" },
     reason: { type: "string" },
     position: { type: "string" },
+    all: { type: "boolean", default: false },
     off: { type: "boolean", default: false },
   },
 });
@@ -297,6 +298,44 @@ try {
       console.log(cmd === "kill" ? "KILL SWITCH ON: no new opens/adds (exits still follow leaders)" : "kill switch off");
       break;
     }
+    case "position:leftovers": {
+      // Bot wallet's DLMM positions on chain vs our records. Needs the RPC: run it in the manager container
+      // (docker compose exec manager node packages/db/dist/cli.js position:leftovers).
+      const u = await owner();
+      const rpcUrl = process.env.SOLANA_RPC_URL;
+      if (!rpcUrl) throw new Error("SOLANA_RPC_URL is not set here: run it with `docker compose exec manager node packages/db/dist/cli.js position:leftovers`");
+      const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, u.id));
+      if (!w) throw new Error("no bot wallet");
+      const builder = new DlmmTxBuilder(new Connection(rpcUrl, "confirmed"), new PublicKey(w.publicKey));
+      const onChain = await builder.listPositions();
+      const rows = await db.select().from(schema.positions).where(and(eq(schema.positions.userId, u.id), eq(schema.positions.dryRun, false)));
+      const byAddr = new Map(rows.filter((r) => r.ourPosition).map((r) => [r.ourPosition!, r]));
+      let shown = 0;
+      console.log(`Bot cüzdanı ${w.publicKey}: zincirde ${onChain.length} açık DLMM pozisyonu.`);
+      for (const p of onChain) {
+        const r = byAddr.get(p.position);
+        const status = !r ? "KAYITTA YOK" : r.state === "CLOSED" ? "KAYITTA KAPALI, ZİNCİRDE AÇIK" : r.state;
+        const problem = !r || r.state === "CLOSED";
+        if (!problem && !o.all) continue;
+        shown++;
+        let detail = "";
+        try {
+          const [info, pb] = await Promise.all([builder.poolInfo(p.pool), builder.positionBins(p.pool, p.position)]);
+          const px = Math.pow(1 + info.binStep / 10_000, info.activeBinId);
+          const sol = (n: number) => (n / 1e9).toFixed(4);
+          const liq = pb.bins.reduce((a, b) => a + (info.solIsY ? b.y + b.x * px : b.x + b.y / px), 0);
+          const fee = info.solIsY ? Number(pb.feeY) + Number(pb.feeX) * px : Number(pb.feeX) + Number(pb.feeY) / px;
+          const acc = await builder.connection.getAccountInfo(new PublicKey(p.position), "confirmed");
+          detail = `likidite ~${sol(liq)} SOL · bekleyen fee ~${sol(fee)} SOL · rent ${sol(acc?.lamports ?? 0)} SOL`;
+        } catch (err) {
+          detail = `okunamadı: ${(err as Error).message}`;
+        }
+        console.log(`\n- ${p.position}  [${status}]\n  havuz ${p.pool} · ${detail}`);
+        if (problem) console.log(`  kapatmak için: docker compose exec manager node packages/db/dist/cli.js position:close-leftover --position ${p.position} --yes`);
+      }
+      if (!shown) console.log("Kapanmamış ya da kayıtta olmayan pozisyon yok.");
+      break;
+    }
     case "position:close-leftover": {
       // A position recorded CLOSED whose account is still on chain (rent + unclaimed fees). Only queues the
       // request: the executor re-checks the chain, claims, closes and verifies; nothing is signed here.
@@ -306,25 +345,48 @@ try {
         .select()
         .from(schema.positions)
         .where(and(eq(schema.positions.userId, u.id), eq(schema.positions.ourPosition, o.position), eq(schema.positions.dryRun, false)));
-      if (!pos) throw new Error(`no live position with address ${o.position} in our records`);
-      if (pos.state !== "CLOSED") throw new Error(`position is ${pos.state}, not CLOSED: close it from the panel instead`);
-      if (pos.protocol !== "dlmm") throw new Error("only DLMM positions");
+      let target = pos;
+      if (!target) {
+        // Not in our records at all (e.g. a bot open that never got its row). Only an EMPTY one is closed this
+        // way; one with liquidity may be the user's own new position (it gets adopted and shows in the panel).
+        const rpcUrl = process.env.SOLANA_RPC_URL;
+        if (!rpcUrl) throw new Error(`${o.position} is not in our records; run this in the manager container (docker compose exec manager …) so it can be checked on chain`);
+        const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, u.id));
+        if (!w) throw new Error("no bot wallet");
+        const builder = new DlmmTxBuilder(new Connection(rpcUrl, "confirmed"), new PublicKey(w.publicKey));
+        const found = (await builder.listPositions()).find((x) => x.position === o.position);
+        if (!found) throw new Error(`${o.position} is not an open DLMM position of the bot wallet`);
+        const pb = await builder.positionBins(found.pool, found.position);
+        if (pb.bins.some((b) => b.x > 0 || b.y > 0)) throw new Error("this position still holds liquidity: it is not a leftover (if it is yours it will show in the panel within a few minutes)");
+        if (!o.yes) {
+          console.log(`${o.position} is not in our records; it is empty on chain. With --yes a CLOSED record is added and it is claimed + closed.`);
+          break;
+        }
+        const info = await builder.poolInfo(found.pool);
+        [target] = await db
+          .insert(schema.positions)
+          .values({ userId: u.id, agentWalletId: w.id, protocol: "dlmm", pool: found.pool, ourPosition: found.position, state: "CLOSED", dryRun: false, managementMode: "mirror", origin: "manual", mintX: info.mintX, mintY: info.mintY, binStep: info.binStep, lowerBinId: found.lower, upperBinId: found.upper, closedAt: new Date(), closeReason: "leftover" })
+          .returning();
+      }
+      const pos2 = target!;
+      if (pos2.state !== "CLOSED") throw new Error(`position is ${pos2.state}, not CLOSED: close it from the panel instead`);
+      if (pos2.protocol !== "dlmm") throw new Error("only DLMM positions");
       const key = `leftover_${o.position}`;
       if (!o.yes) {
-        console.log(`Will claim the fees and close ${o.position} (pool ${pos.pool}), recorded CLOSED at ${pos.closedAt?.toISOString()}.`);
+        console.log(`Will claim the fees and close ${o.position} (pool ${pos2.pool}), recorded CLOSED at ${pos2.closedAt?.toISOString()}.`);
         console.log("The rent and fees go to the bot wallet; token fees are sold to SOL. Run again with --yes to queue it.");
         break;
       }
       const [t] = await db
         .insert(schema.txs)
-        .values({ userId: u.id, positionId: pos.id, idempotencyKey: key, kind: "close", status: "planned", reason: "leftover_cleanup", dryRun: false })
+        .values({ userId: u.id, positionId: pos2.id, idempotencyKey: key, kind: "close", status: "planned", reason: "leftover_cleanup", dryRun: false })
         .onConflictDoNothing()
         .returning({ id: schema.txs.id });
       console.log(t ? `queued: ${o.position} (the bot picks it up within ~1 min; Telegram reports the result)` : `already requested: ${o.position}`);
       break;
     }
     default:
-      console.log("commands: position:close-leftover, user:init, leader:add, leader:list, leader:pause, leader:resume, leader:remove, wallet:create, risk:show, risk:set, kill, unkill, manual:set, manual:show");
+      console.log("commands: position:leftovers [--all], position:close-leftover, user:init, leader:add, leader:list, leader:pause, leader:resume, leader:remove, wallet:create, risk:show, risk:set, kill, unkill, manual:set, manual:show");
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (err) {
