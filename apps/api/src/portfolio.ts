@@ -72,6 +72,8 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       notOnChain: !p.dryRun && p.state !== "CLOSED" && !p.ourPosition,
       // Ours exists but the manager hasn't read it yet (first reads come within ~30 s of opening).
       unread: !p.dryRun && p.state !== "CLOSED" && !!p.ourPosition && p.currentValueSol === null,
+      // Value/fee shown from Meteora's wallet data because the bot's own read is missing or late.
+      chainFallback: fromMeteora.has(p),
       source: p.leaderId ? "auto" : "manual",
       leaderLabel: label,
       dryRun: p.dryRun,
@@ -103,6 +105,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       .where(and(eq(schema.positions.userId, userId), where))
       .orderBy(desc(schema.positions.createdAt));
     await fillMints(all.map(({ p }) => p));
+    await fillUnread(all.map(({ p }) => p), userId).catch(() => undefined);
     // Closed without ever holding liquidity on chain (unfunded / failed open): not a position (LP Agent lists none).
     return keepEmpty ? all : all.filter(({ p }) => !(p.state === "CLOSED" && ledgerOf(p)?.in === 0));
   }
@@ -136,6 +139,52 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     for (const p of list) {
       const m = poolMints.get(p.pool);
       if (m && (!p.mintX || !p.mintY)) Object.assign(p, m);
+    }
+  }
+
+  /**
+   * Open live DLMM positions the manager hasn't read (or not for 2+ min): value, fee and range came only from its
+   * reads, so a stalled manager left them "—" while LP Agent showed numbers. Shown from the chain instead:
+   * Meteora's wallet portfolio (value incl. unclaimed fees, fees; the same source LP Agent uses) and the pool's
+   * active bin read from the pool account (active_id @76, bin_step @80). Display only, never written.
+   */
+  const fromMeteora = new WeakSet<Pos>();
+  async function fillUnread(list: Pos[], userId: string) {
+    if (config.mode !== "live") return;
+    const stale = Date.now() - 2 * 60_000;
+    const need = list.filter((p) => !p.dryRun && p.state !== "CLOSED" && p.protocol === "dlmm" && p.ourPosition && (p.currentValueSol === null || !p.lastManagedAt || p.lastManagedAt.getTime() < stale));
+    if (!need.length) return;
+    const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, userId));
+    const open = w ? ((await meteora.walletOpen(w.publicKey).catch(() => ({}))) as { pools?: Array<Record<string, unknown>> }) : {};
+    const byPos = new Map<string, { value: number; fee: number }>();
+    for (const pool of open.pools ?? []) {
+      const ps = Array.isArray(pool.listPositions) ? (pool.listPositions as string[]) : [];
+      // Meteora totals are per pool: only exact when the pool holds one position of ours.
+      if (ps.length === 1) byPos.set(ps[0]!, { value: num(pool.balancesSol) + num(pool.unclaimedFeesSol), fee: num(pool.unclaimedFeesSol) });
+    }
+    const pools = [...new Set(need.map((p) => p.pool))].slice(0, 100);
+    const active = new Map<string, { activeId: number; binStep: number }>();
+    try {
+      const r = await rpc<{ value: Array<{ data: [string, string] } | null> }>("getMultipleAccounts", [pools, { encoding: "base64", dataSlice: { offset: 76, length: 6 }, commitment: "confirmed" }]);
+      for (const [i, acc] of r.value.entries()) {
+        const b = acc ? Buffer.from(acc.data[0], "base64") : null;
+        if (b && b.length >= 6) active.set(pools[i]!, { activeId: b.readInt32LE(0), binStep: b.readUInt16LE(4) });
+      }
+    } catch {
+      /* range stays as the manager last saw it */
+    }
+    for (const p of need) {
+      const m = byPos.get(p.ourPosition!);
+      const a = active.get(p.pool);
+      if (m) {
+        p.currentValueSol = String(m.value);
+        p.unclaimedFeeSol = String(m.fee);
+        fromMeteora.add(p);
+      }
+      if (a) {
+        p.activeBinId = a.activeId;
+        p.binStep = a.binStep;
+      }
     }
   }
 

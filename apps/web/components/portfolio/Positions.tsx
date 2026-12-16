@@ -35,7 +35,11 @@ export function PairCell({ p }: { p: PfPosition }) {
               Zincirde yok
             </span>
           )}
-          {p.unread && <span className="src src-dry" title="Pozisyon zincirde var, ilk okuma bekleniyor (genelde 30 sn içinde).">Okunuyor…</span>}
+          {p.chainFallback ? (
+            <span className="src src-dry" title="Botun kendi okuması gecikti; değer ve fee Meteora'nın cüzdan verisinden (LP Agent'ın da kullandığı kaynak), aralık havuzun güncel fiyatından.">Meteora verisi</span>
+          ) : (
+            p.unread && <span className="src src-dry" title="Pozisyon zincirde var, ilk okuma bekleniyor (genelde 30 sn içinde).">Okunuyor…</span>
+          )}
           {p.token?.holders !== null && p.token?.holders !== undefined && p.token.holders < 100 && <span className="warn-ico" title={`Çok az holder: ${p.token.holders}`}>⚠</span>}
         </div>
         <div className="pair-sub">

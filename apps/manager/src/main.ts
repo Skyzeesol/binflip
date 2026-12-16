@@ -205,9 +205,17 @@ async function manageAll(
     for (const p of stale) await notify(p.userId, "[DENEME] Fonlama gelmedi: boş kopya 1 dk sonra kapatılırdı (rent geri alınır).");
   }
 
-  // Fund protection and DAMM V2 exits run every tick, whether or not there are DLMM positions.
-  const tripped = await fundProtectionTick(db, builder, dryRun, log, notify);
-  if (!dryRun) await manageDammLive(db, management, log, tripped);
+  // Fund protection and DAMM V2 / DLMM Pro exits run every tick, whether or not there are DLMM positions.
+  // Each is isolated: a failure in one of them (an RPC error, a query on a new enum value before the migration ran)
+  // used to fail the whole tick, so no DLMM position was read at all: every value, fee and range in the panel
+  // stayed "—" and TP/SL/flips stopped.
+  let tripped = new Set<string>();
+  try {
+    tripped = await fundProtectionTick(db, builder, dryRun, log, notify);
+  } catch (err) {
+    log.error({ err: (err as Error).message }, "fund protection check failed");
+  }
+  if (!dryRun) await manageDammLive(db, management, log, tripped).catch((err) => log.error({ err: (err as Error).message }, "DAMM V2 / DLMM Pro management failed"));
 
   const rows = await db
     .select()

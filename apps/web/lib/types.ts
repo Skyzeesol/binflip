@@ -120,6 +120,8 @@ export interface PfPosition {
   notOnChain?: boolean;
   /** Ours exists, not read by the manager yet. */
   unread?: boolean;
+  /** Value/fee from Meteora's wallet data (the bot's own read is missing or late). */
+  chainFallback?: boolean;
   source: "auto" | "manual";
   leaderLabel: string | null;
   dryRun: boolean;
