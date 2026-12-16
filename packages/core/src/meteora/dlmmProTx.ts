@@ -308,7 +308,10 @@ export class DlmmProTxBuilder {
     const out = new Transaction();
     // Claim first (refresh needs the liquid slots' ticks), then remove everything, then close.
     out.add(...(await this.claimTx(p.pool, cur)).instructions);
-    const rm = await this.removeAll({ pool: p.pool, position: p.position, bps: 10_000 });
+    // Meteora docs: close_position fails with PositionIsNotEmpty while any slot holds liquidity, pending
+    // fees OR pending rewards, so pools with liquidity mining claim every reward slot too.
+    for (const ix of await this.rewardClaimIxs(p.pool, cur)) out.add(ix);
+    const rm =await this.removeAll({ pool: p.pool, position: p.position, bps: 10_000 });
     for (const t of rm.txs) out.add(...t.instructions);
     const { tx: close } = await this.client.position.closePosition({
       pool: new PublicKey(p.pool),
@@ -320,6 +323,29 @@ export class DlmmProTxBuilder {
     out.add(...close.instructions);
     out.feePayer = this.owner;
     return { txs: [out], extraSigners: new Map(), position: p.position };
+  }
+
+  /** Refresh + claim instructions for every active reward slot of the pool (none when the pool has no liquidity mining). */
+  private async rewardClaimIxs(pool: string, cur: { nftMint: string; slots: ProSlot[] }) {
+    if (!(await this.withReward(pool))) return [];
+    const { extensions } = await this.client.state.fetchPoolWithExtensions(new PublicKey(pool));
+    const liquid = cur.slots.filter((x) => x.liquidity > 0n);
+    const ixs: Transaction["instructions"] = [];
+    for (const [rewardIndex, r] of (extensions.rewards ?? []).entries()) {
+      if (!r || r.mint.equals(PublicKey.default)) continue;
+      const { tx } = await this.client.reward.claimReward({
+        pool: new PublicKey(pool),
+        nftMint: new PublicKey(cur.nftMint),
+        owner: this.owner,
+        signer: this.owner,
+        rewardMint: r.mint,
+        rewardIndex,
+        bitmap: pro.liquidityBitmap(cur.slots.map((x) => x.index)),
+        tickRanges: liquid.map((x) => ({ tickLowerId: x.lower, tickUpperId: x.upper })),
+      });
+      ixs.push(...tx.instructions);
+    }
+    return ixs;
   }
 
   /** Position value in lamports at the pool price, incl. claimable fees (for TP/SL and PnL). */

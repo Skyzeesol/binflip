@@ -240,6 +240,12 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
   const pool = action.protocol === "dlmm" && entering ? await poolInfoSafe(config, action.pool!, log) : null;
   const dammPool = action.protocol === "damm_v2" && entering ? await dammInfoSafe(config, action.pool!, log) : null;
   const proPool = action.protocol === "dlmm_pro" && entering ? await proInfoSafe(config, action.pool!, log) : null;
+  // Mints from the pool account, not from instruction account positions: Meteora's 0.2.0 program adds a
+  // pool_authority account to fifteen instructions, which would shift names decoded with the 0.1 IDL.
+  if (proPool) {
+    action.mintX = proPool.mintX;
+    action.mintY = proPool.mintY;
+  }
   // DLMM price = raw Y per raw X at the active bin; we want lamports per raw token.
   const binPx = pool ? Math.pow(1 + pool.binStep / 10_000, pool.activeBinId) : null;
   const tokenPriceLamports = pool && binPx !== null ? (pool.solIsY ? binPx : 1 / binPx) : (dammPool?.tokenPriceLamports ?? proPool?.tokenPriceLamports ?? null);
