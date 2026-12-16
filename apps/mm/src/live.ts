@@ -314,6 +314,8 @@ export class LiveMm {
       oldestOpeningSec: age([...this.opening.values()].map((o) => o.sentAt)),
       reservedLamports: this.reservedTotal().toString(),
       resultsPending: this.results.size,
+      rebalancesStuck: [...this.stuck.keys()].filter((k) => ps.some((p) => p.position === k)).length,
+      oldestRebalanceStuckSec: age([...this.stuck.entries()].filter(([k]) => ps.some((p) => p.position === k)).map(([, s]) => s.since)),
       realizedLamports: this.realized.lamports.toString(),
       realizedPositions: this.realized.positions,
       /** realized net since the last resume (what the loss limit compares) */
@@ -581,6 +583,13 @@ export class LiveMm {
       if ((await this.settleRebalance(p)) !== "none") return;
       const removes = [{ minBinId: p.range.lower, maxBinId: p.range.upper, bps: 10_000 }];
       const prep = async () => {
+        // Unclaimed fees: the SDK's simulation (claimFee) counts them in what comes out, but they are not
+        // liquidity on the other side. In pools that collect fees in SOL only, a token-side position's SOL
+        // fees outgrow 5 % of its value after a dump (pilot, ETCHY 16 Dec: 0.0115 SOL fees = 18 % → held
+        // for 5 h as "mixed" while the price ran 25 bins away).
+        // (a failed read counts no fees: the check is then as strict as before, nothing worse)
+        const fees = await this.builder.positionBins(p.pool, p.position).then((b) => ({ x: b.feeX, y: b.feeY }), () => ({ x: 0n, y: 0n }));
+        const net = (a: bigint, f: bigint) => (a > f ? a - f : 0n);
         // Every plan decides afresh at ITS active bin: whether to move at all, and to which side
         // (only that side goes back in: the leader never deposits both sides).
         const build = async (at: number) => {
@@ -614,9 +623,9 @@ export class LiveMm {
             if (!close(one(held), one(g))) return { hold: true as const, reason: "held_mismatch", at, distance: d.distance, held, gross: g };
             // the position must really be one-sided at this bin: what is on the other side (claimed fees) stays small
             const px = mmBinPrice(p.binStep, at);
-            const vx = Number(g.x) * px, vy = Number(g.y);
-            const other = side === "sol" ? vx : vy, mine = side === "sol" ? vy : vx;
-            if (other > 0.05 * mine) return { hold: true as const, reason: "mixed_at_sdk_bin", at, distance: d.distance, held, gross: g };
+            const other = side === "sol" ? Number(net(g.x, fees.x)) * px : Number(net(g.y, fees.y));
+            const mine = side === "sol" ? Number(g.y) : Number(g.x) * px;
+            if (other > 0.05 * mine) return { hold: true as const, reason: "mixed_at_sdk_bin", at, distance: d.distance, held, gross: g, fees };
           }
           return { hold: false as const, built, adds, at, held, distance: d.distance };
         };
@@ -634,7 +643,9 @@ export class LiveMm {
       if (plan.hold) {
         // no move at the SDK's bin, or amounts that do not add up: nothing is sent, the next tick reads again
         const amounts = "held" in plan && plan.held ? { held: { x: plan.held.x.toString(), y: plan.held.y.toString() }, gross: { x: plan.gross!.x.toString(), y: plan.gross!.y.toString() } } : {};
-        this.record("live", { t, kind: "rebalance_dropped", reason: plan.reason, position: p.position, pool: p.pool, plannedActive: active, active: plan.at, distance: plan.distance, ...amounts });
+        const feeRec = "fees" in plan && plan.fees ? { fees: { x: plan.fees.x.toString(), y: plan.fees.y.toString() } } : {};
+        this.record("live", { t, kind: "rebalance_dropped", reason: plan.reason, position: p.position, pool: p.pool, plannedActive: active, active: plan.at, distance: plan.distance, ...amounts, ...feeRec });
+        this.noteStuck(p, t, plan.reason);
         return;
       }
       const { built, adds, at, held } = plan;
@@ -670,10 +681,29 @@ export class LiveMm {
       (p.moveSigs ??= []).push(...sigs);
       this.save();
       this.record("live", { t, kind: "rebalance", position: p.position, pool: p.pool, active: at, plannedActive: active, distance, range: p.range, held: { x: held.x.toString(), y: held.y.toString() }, sigs });
+      this.stuck.delete(p.position);
       await this.syncRange(p, "rebalance");
     } catch (err) {
       // Expected when the price moved again before we landed (bin slippage): the next tick retries.
       this.record("live", { t, kind: "rebalance_failed", position: p.position, pool: p.pool, active, distance, error: String((err as Error).message).slice(0, 300) });
+      this.noteStuck(p, t, "rebalance_failed");
+    }
+  }
+
+  /**
+   * Positions that need a move and have not managed one: since when, and the last reason. Held or
+   * failed moves are normal for a few ticks (the price moved again); for minutes they mean the copy
+   * is frozen out of range. Reported once (rebalance_stuck), in status(), and by the health check.
+   */
+  private readonly stuck = new Map<string, { since: number; reason: string; reported: boolean }>();
+  private noteStuck(p: OurPosition, t: number, reason: string): void {
+    const s = this.stuck.get(p.position) ?? { since: t, reason, reported: false };
+    s.reason = reason;
+    this.stuck.set(p.position, s);
+    if (!s.reported && t - s.since >= 600) {
+      s.reported = true;
+      this.record("live", { t, kind: "rebalance_stuck", position: p.position, pool: p.pool, since: s.since, reason });
+      this.log.warn({ position: p.position, pool: p.pool, minutes: Math.round((t - s.since) / 60), reason }, "live: position needs a move and has not managed one");
     }
   }
 
@@ -694,6 +724,7 @@ export class LiveMm {
       p.lastMoveAt = t;
       (p.moveSigs ??= []).push(...f.sigs.map((x) => x.sig));
       this.record("live", { t, kind: "rebalance_confirmed", position: p.position, pool: p.pool, active: f.active, range: f.range, sigs: f.sigs.map((x) => x.sig) });
+      this.stuck.delete(p.position);
       p.rebalanceInFlight = undefined;
       this.save();
       await this.syncRange(p, "rebalance_confirmed");

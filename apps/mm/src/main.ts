@@ -461,7 +461,7 @@ await runService("mm", async ({ config, log }) => {
       },
       live: async () => {
         const st = live?.status();
-        if (st && ((st.oldestOpeningSec ?? 0) > 600 || (st.oldestCloseRequestSec ?? 0) > 900 || (st.oldestRebalanceInFlightSec ?? 0) > 600 || (st.oldestSaleSec ?? 0) > 3600)) throw new Error(`live work stuck: ${JSON.stringify(st)}`);
+        if (st && ((st.oldestOpeningSec ?? 0) > 600 || (st.oldestCloseRequestSec ?? 0) > 900 || (st.oldestRebalanceInFlightSec ?? 0) > 600 || (st.oldestSaleSec ?? 0) > 3600 || (st.oldestRebalanceStuckSec ?? 0) > 900)) throw new Error(`live work stuck: ${JSON.stringify(st)}`);
       },
     },
     cleanups: [

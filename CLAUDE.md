@@ -629,3 +629,11 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
   - Başarısız taşıma oranı %7,6 (114/1.495), maliyeti 0,0007 SOL.
   - Zarar piyasa tarafından geliyor (envanter/satış), koddan değil.
 - Testler 146/146.
+
+## 38. Donan pozisyon: SOL'de biriken ücret "mixed" sayılıyordu (16 Aralık 2026, `mm/fee-mixed-fix`)
+
+- Kullanıcı: "pozlardan biri patlamış". ETCHY kopyası (havuz `DCQw8…`, bin step 100, pozisyon `FVevt…`) 11:27 UTC'den sonra hiç taşınmadı. Fiyat 25–27 bin aşağı indi (~%22), pozisyonun tamamı token'da kaldı. Lider (4Xyz, aynı pozisyon `8jnbj…`) taşımaya devam etti.
+- **Sebep:** bu havuz ücretleri sadece SOL olarak topluyor (`collectFeeMode 1`). SDK simülasyonu (claimFee) bekleyen 0,0115 SOL ücreti çıkan miktara katıyor. Botun "pozisyon tek tarafta mı" kontrolü bunu SOL likiditesi saydı: oran token değerinin %18'i, sınır %5. Her denemede `mixed_at_sdk_bin` ile taşıma bırakıldı. Mainnet simülasyonunda taşıma işleminin kendisi başarılı.
+- **Düzeltme:** kontrol, bekleyen ücretleri (`positionBins` feeX/feeY) düşerek bakıyor; okuma başarısız olursa eskisi gibi. Gerçek pozisyonda oran 0,179'dan 0'a indi.
+- **Yeni alarm:** 10 dk taşınamayan pozisyon için `rebalance_stuck` kaydı yazılıyor ve durum alanlarında görünüyor (`rebalancesStuck`, `oldestRebalanceStuckSec`). 15 dakikada sağlık kontrolü kırmızıya dönüyor.
+- Testler 149/149.

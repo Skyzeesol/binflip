@@ -50,6 +50,8 @@ export class FakeChain {
   behaviours: Record<Kind, Behaviour[]> = { open: [], rebalance: [], close: [], swap: [], closeAccounts: [] };
   /** Token a move claims into the wallet (fees). */
   moveReleasesToken = 0n;
+  /** Unclaimed fees per position: the SDK's simulation (claimFee) counts them in what comes out. */
+  fees = new Map<string, { x: bigint; y: bigint }>();
   /** Wallet token accounts: address → mint (balance comes from `tokens`). */
   tokenAccounts = new Map<string, string>();
   closedAccounts: string[] = [];
@@ -131,7 +133,8 @@ export class FakeChain {
         const act = c.active.get(p.pool) ?? 0; // the SDK builds against ITS active bin
         c.lastAdds = p.adds;
         const acct = c.accounts.get(p.position);
-        const withdrawnGross = { x: acct?.x ?? 0n, y: acct?.y ?? 0n }; // the SDK simulates the CURRENT state
+        const f = c.fees.get(p.position) ?? { x: 0n, y: 0n };
+        const withdrawnGross = { x: (acct?.x ?? 0n) + f.x, y: (acct?.y ?? 0n) + f.y }; // the SDK simulates the CURRENT state, fees claimed
         const lower = act + Math.min(...p.adds.map((a) => a.minDeltaId));
         const upper = act + Math.max(...p.adds.map((a) => a.maxDeltaId));
         return { txs: [{ kind: "rebalance", position: p.position, lower, upper } as Tx], extraSigners: new Map(), position: p.position, activeId: act, withdrawnGross };
@@ -140,7 +143,8 @@ export class FakeChain {
       positionBins: async (_pool: string, position: string) => {
         const a = c.accounts.get(position);
         if (!a) throw new Error("position not found");
-        return { bins: [], lower: a.lower, upper: a.upper, feeX: 0n, feeY: 0n };
+        const f = c.fees.get(position) ?? { x: 0n, y: 0n };
+        return { bins: [], lower: a.lower, upper: a.upper, feeX: f.x, feeY: f.y };
       },
       tokenBalance: async (mint: string) => {
         const g = c.balanceGlitches.shift();
