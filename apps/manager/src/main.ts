@@ -731,7 +731,7 @@ async function checkLeftovers(db: Db, builder: DlmmTxBuilder, log: Logger, notif
       const r = batch[k]!;
       leftoverWarned.add(r.position!);
       log.warn({ position: r.id, account: r.position, lamports: info.lamports }, "closed position is still open on chain");
-      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir. Kapatmak için sunucuda: docker compose run --rm migrate node packages/db/dist/cli.js position:close-leftover --position ${r.position} --yes`);
+      await notify(r.userId, `⚠️ Kapandı olarak kaydedilen bir pozisyon zincirde hâlâ açık: ${r.position} (havuz ${r.pool.slice(0, 6)}…). İçinde rent (${(info.lamports / 1e9).toFixed(4)} SOL) ve claim edilmemiş fee'ler olabilir. Kapatmak için sunucuda: docker compose exec manager node packages/db/dist/cli.js position:close-leftover --position ${r.position} --yes`);
     }
   }
 }
