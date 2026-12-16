@@ -129,6 +129,8 @@ interface PendingSale {
   amount?: string;
   /** Raw units already sold (confirmed swaps). */
   sold: string;
+  /** Balance reads in a row that left nothing this sale may take (see SALE_SHORT_READS). */
+  shortReads?: number;
   /**
    * A swap that was signed (and maybe broadcast) whose outcome has not been read yet. What it
    * sold is read from the confirmed tx itself (token and SOL balance changes), never assumed.
@@ -192,6 +194,13 @@ const asSentSig = (x: string | SentSig): SentSig => (typeof x === "string" ? { s
 
 /** Retry spacing for a sale that failed: 30 s doubling to 15 min (LP Agent style: keep trying). */
 const saleBackoffSec = (tries: number) => Math.min(900, 30 * 2 ** Math.max(0, tries - 1));
+/**
+ * A sale that finds nothing it may take this many reads in a row ends as `sell_short`: the rest of
+ * what it was owed left the wallet another way (an earlier sale of the same mint sold it: pilot,
+ * 16 Dec, ETCHY and Hzwq sales waited for days on a 0 balance and kept the health check red).
+ * Several reads, so a lagging node's 0 right after a close is waited out.
+ */
+const SALE_SHORT_READS = 3;
 
 /** Thrown from onSignature: the open was signed but must not be broadcast (STOP / leader close). */
 class AbortBeforeBroadcast extends Error {}
@@ -259,6 +268,7 @@ export class LiveMm {
   private readonly ours = new Map<string, OurPosition>(); // by leader position
   private readonly opening = new Map<string, OpeningRecord>(); // broadcast, outcome unknown (persisted)
   private readonly sales = new Map<string, PendingSale>(); // owed after a confirmed close (persisted), by our position
+  private readonly moveDeltas = new Map<string, bigint>(); // `${sig}:${mint}` → our wallet's token change in that move (read once)
   private readonly selling = new Set<string>();
   private readonly results = new Map<string, PendingResult>(); // closed copies whose result is still to be read (persisted)
   /** Realized net of closed copies (complete results only, token-account rent excluded), and its level at the last resume. */
@@ -1124,14 +1134,36 @@ export class LiveMm {
     let amount = 0n;
     const me = this.owner.toBase58();
     for (const sig of sigs) {
-      const tx = await this.builder.connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-      if (!tx?.meta) return undefined;
-      if (tx.meta.err) continue;
-      const amt = (list: typeof tx.meta.postTokenBalances) =>
-        (list ?? []).filter((b) => b.mint === mint && b.owner === me).reduce((a, b) => a + BigInt(b.uiTokenAmount.amount), 0n);
-      amount += amt(tx.meta.postTokenBalances) - amt(tx.meta.preTokenBalances);
+      const key = `${sig}:${mint}`;
+      let d = this.moveDeltas.get(key);
+      if (d === undefined) {
+        const tx = await this.builder.connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+        if (!tx?.meta) return undefined;
+        const amt = (list: typeof tx.meta.postTokenBalances) =>
+          (list ?? []).filter((b) => b.mint === mint && b.owner === me).reduce((a, b) => a + BigInt(b.uiTokenAmount.amount), 0n);
+        d = tx.meta.err ? 0n : amt(tx.meta.postTokenBalances) - amt(tx.meta.preTokenBalances);
+        if (this.moveDeltas.size > 20_000) this.moveDeltas.clear(); // a landed tx never changes: the cache only saves reads
+        this.moveDeltas.set(key, d);
+      }
+      amount += d;
     }
     return amount;
+  }
+
+  /**
+   * Token of `mint` in our wallet that belongs to positions still open: what their moves left in
+   * the wallet so far (sold with their own close). A sale must leave it alone, or the next close of
+   * that mint comes up short. Unreadable move tx → undefined (wait).
+   */
+  private async heldByOpen(mint: string): Promise<bigint | undefined> {
+    let held = 0n;
+    for (const p of this.ours.values()) {
+      if (p.mintX !== mint || !p.moveSigs?.length) continue;
+      const m = await this.moveInflow(p.moveSigs, mint);
+      if (m === undefined) return undefined;
+      if (m > 0n) held += m;
+    }
+    return held;
   }
 
   /**
@@ -1260,8 +1292,24 @@ export class LiveMm {
         return;
       }
       const bal = await withTimeout(this.builder.tokenBalance(x.mintX), PREP_TIMEOUT_MS, "token balance read");
-      const amount = owed < bal ? owed : bal;
-      if (amount <= 0n) return retryLater(`owed ${owed} but the wallet shows ${bal}`, "sell_waiting_balance");
+      // what open positions of the same mint left in the wallet is theirs (sold at their close)
+      const held = x.manual ? 0n : await this.heldByOpen(x.mintX);
+      if (held === undefined) return retryLater("open positions' move txs not readable yet", "sell_waiting_balance");
+      const free = bal > held ? bal - held : 0n;
+      const amount = owed < free ? owed : free;
+      if (amount <= 0n) {
+        x.shortReads = (x.shortReads ?? 0) + 1;
+        if (x.shortReads >= SALE_SHORT_READS) {
+          this.sales.delete(position);
+          if (!x.manual) this.queueResult(x, t, 0n);
+          this.save();
+          this.record("live", { t, kind: "sell_short", mint: x.mintX, position, amount: x.amount, sold: x.sold, missing: owed.toString(), balance: bal.toString(), heldByOpen: held.toString(), tries: x.tries });
+          this.log.warn({ position, mint: x.mintX, missing: owed.toString() }, "sale ended short: the rest of the owed token is no longer in the wallet");
+          return;
+        }
+        return retryLater(`owed ${owed} but the wallet shows ${bal}${held ? ` (${held} of it held by open positions)` : ""}`, "sell_waiting_balance");
+      }
+      x.shortReads = 0;
       // 3) one swap; signatures persisted before broadcast; the outcome is read from chain
       const mark = (route: "jupiter" | "pool") => async (sig: string, lastValid: number) => {
         x.inFlight ??= { sigs: [], route, requested: amount.toString(), sentAt: Math.floor(Date.now() / 1000) };

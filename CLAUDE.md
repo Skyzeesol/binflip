@@ -636,4 +636,13 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
 - **Sebep:** bu havuz ücretleri sadece SOL olarak topluyor (`collectFeeMode 1`). SDK simülasyonu (claimFee) bekleyen 0,0115 SOL ücreti çıkan miktara katıyor. Botun "pozisyon tek tarafta mı" kontrolü bunu SOL likiditesi saydı: oran token değerinin %18'i, sınır %5. Her denemede `mixed_at_sdk_bin` ile taşıma bırakıldı. Mainnet simülasyonunda taşıma işleminin kendisi başarılı.
 - **Düzeltme:** kontrol, bekleyen ücretleri (`positionBins` feeX/feeY) düşerek bakıyor; okuma başarısız olursa eskisi gibi. Gerçek pozisyonda oran 0,179'dan 0'a indi.
 - **Yeni alarm:** 10 dk taşınamayan pozisyon için `rebalance_stuck` kaydı yazılıyor ve durum alanlarında görünüyor (`rebalancesStuck`, `oldestRebalanceStuckSec`). 15 dakikada sağlık kontrolü kırmızıya dönüyor.
-- Testler 149/149.
+- Testler 149/149. `research/ilginc`'e birleştirildi (`3e2528e`). Kullanıcı 16 Ara 17:25:58 UTC'de kurdu. Bu, ETCHY kopyasının liderle birlikte kapanmasından (17:18:51, −0,014 SOL) sonraydı, yani düzeltme o pozisyonda devreye giremedi.
+- **Kurulumdan sonra konteyner "unhealthy":** bekleyen bir satış (Hzwq…, pozisyon `RgfJ…`) 51 denemedir "owed 163733 but the wallet shows 0" diye bekliyordu.
+  - **Sebep:** token tarafındaki her taşıma cüzdana token'ın ~%0,1'i kadar artık bırakıyor. Kapanış satışı bu artıkları da satıyor ("fromMoves"). Ama satış cüzdanda ne varsa ondan alıyordu, aynı token'da açık başka bir kopyanın artığından da.
+  - **Zincirde görülen:** 11:13 ve 11:28'deki ETCHY satışları FVevt'in artığından toplam 2.184.180 ETCHY aldı. FVevt'in satışı da 17:49'da aynı miktarı yeni ETCHY kopyasının artığından aldı.
+  - **Sonuç:** zincirin sonundaki satış 1000 deneme (~7 gün) boyunca beklerdi. Bekleyen satış 1 saati geçince (`oldestSaleSec > 3600`) sağlık kontrolü kırmızıya döner. Para etkisi çok küçük.
+- **Düzeltme (`mm/sale-short`):**
+  - Satış, aynı token'da açık pozisyonların taşımalarda cüzdana bıraktığı token'a (`heldByOpen`) dokunmuyor.
+  - Cüzdan art arda 3 okumada da boş görünürse satış `sell_short` (`missing`) kaydıyla bitiyor.
+  - Taşıma işlemlerinin token farkı imza başına önbelleğe alınıyor.
+  - Testler 151/151.

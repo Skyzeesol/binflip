@@ -113,6 +113,7 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 | `rebalance_uncertain` / `rebalance_confirmed` | Taşıma gönderildi, sonucu zincirden okunuyor / onaylandı |
 | `range_from_chain` | Kayıttaki aralık zincirdekiyle düzeltildi |
 | `sell_waiting_balance` | Satılacak token var ama cüzdan şimdilik 0 gösteriyor; tekrar denenir |
+| `sell_short` | Satış, kendisine düşen token'ın bir kısmını cüzdanda bulamadan bitti (`missing`). Eksik kısmı aynı token'ın daha önceki bir satışı satmıştır. Aynı token'da açık pozisyonların taşımalarda cüzdana bıraktığı token (`heldByOpen`) satışa katılmaz; o token o pozisyon kapanınca satılır. Cüzdan art arda 3 okumada da boş görünürse satış biter. |
 | `sell_amount` | Kapanıştan sonra satılacak miktar: `fromClose` (kapanıştan çıkan) + `fromMoves` (taşımalarda claim edilip cüzdanda kalan fee token'ları) |
 | `accounts_closed` | Kullanılmayan mint'lerin boş token hesapları kapatıldı, rent (`rentLamports`) cüzdana döndü. `MM_CLOSE_EMPTY_ACCOUNTS_MIN` (varsayılan 10 dk, 0 = kapalı) |
 | `leader_position_gone` | Liderin pozisyonu zincirde yok: lider kapatmış sayıldı (kaçırılan kapanış güvencesi) |
