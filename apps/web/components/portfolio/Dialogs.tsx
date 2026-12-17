@@ -50,7 +50,7 @@ export function PositionDrawer({ id, onClose }: { id: string; onClose: () => voi
             <div><div className="kpi-label">Liquidity</div><div className="kpi-value"><Amount sol={p.value} /></div><div className="small muted">yatırılan <Amount sol={p.invested} /></div></div>
             <div><div className="kpi-label">Fee</div><div className="kpi-value pos"><Amount sol={p.totalFee} /></div><div className="small muted">claim <Amount sol={p.claimedFee} /> · bekleyen <Amount sol={p.unclaimedFee} /></div></div>
           </div>
-          {p.protocol === "dlmm" && <BinChart bins={d.chart.bins} active={d.chart.active} />}
+          {p.protocol === "dlmm" && <BinChart bins={d.chart.bins} active={d.chart.active} binStep={d.chart.binStep ?? null} />}
           {p.source === "auto" && (
             <div className="note">
               Kopyalanan lider pozisyonu: {p.leaderLabel ?? "—"} ·{" "}
@@ -101,15 +101,18 @@ export function PositionDrawer({ id, onClose }: { id: string; onClose: () => voi
 }
 
 /** Liquidity per bin (SOL below the price, token above), with the active bin marked. */
-function BinChart({ bins, active }: { bins: PfDetail["chart"]["bins"]; active: number | null }) {
+function BinChart({ bins, active, binStep }: { bins: PfDetail["chart"]["bins"]; active: number | null; binStep: number | null }) {
   if (!bins.length) return <div className="note">Bin verisi yok (pozisyon henüz okunmadı ya da boş).</div>;
   const sorted = [...bins].sort((a, b) => a.id - b.id);
   const lo = sorted[0]!.id, hi = sorted[sorted.length - 1]!.id;
   const lower = Math.min(lo, active ?? lo), upper = Math.max(hi, active ?? hi);
   const n = upper - lower + 1;
-  // Token amounts are in raw units: compare each side to itself, scaled to the same height.
+  // One scale for both sides, in SOL (like Meteora): a token bin's value = raw amount × the bin's price
+  // (raw Y per raw X = (1 + binStep/1e4)^binId). Without the bin step each side falls back to its own scale.
+  const xVal = (b: { id: number; x: number }) => (binStep ? b.x * Math.pow(1 + binStep / 10_000, b.id) : b.x);
   const maxY = Math.max(1, ...sorted.map((b) => b.y));
-  const maxX = Math.max(1, ...sorted.map((b) => b.x));
+  const maxX = Math.max(1, ...sorted.map(xVal));
+  const top = binStep ? Math.max(maxY, maxX) : 0;
   const W = 720, H = 140;
   const bw = W / n;
   const by = new Map(sorted.map((b) => [b.id, b]));
@@ -120,12 +123,12 @@ function BinChart({ bins, active }: { bins: PfDetail["chart"]["bins"]; active: n
         {Array.from({ length: n }, (_, i) => {
           const id = lower + i;
           const b = by.get(id);
-          const hy = b ? (b.y / maxY) * (H - 10) : 0;
-          const hx = b ? (b.x / maxX) * (H - 10) : 0;
+          const hy = b ? (b.y / (top || maxY)) * (H - 10) : 0;
+          const hx = b ? (xVal(b) / (top || maxX)) * (H - 10) : 0;
           return (
             <g key={id}>
               {hy > 0 && <rect x={i * bw} y={H - hy} width={Math.max(1, bw - 1)} height={hy} fill="var(--pos)" opacity="0.85"><title>{`bin ${id}: ${(b!.y / 1e9).toFixed(4)} SOL`}</title></rect>}
-              {hx > 0 && <rect x={i * bw} y={H - hx} width={Math.max(1, bw - 1)} height={hx} fill="var(--manual)" opacity="0.8"><title>{`bin ${id}: token`}</title></rect>}
+              {hx > 0 && <rect x={i * bw} y={H - hx} width={Math.max(1, bw - 1)} height={hx} fill="var(--manual)" opacity="0.8"><title>{binStep ? `bin ${id}: token ≈ ${(xVal(b!) / 1e9).toFixed(4)} SOL` : `bin ${id}: token`}</title></rect>}
             </g>
           );
         })}

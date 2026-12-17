@@ -449,6 +449,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       position: view(r.p, r.label, tok),
       chart: {
         active,
+        binStep: r.p.binStep ?? null,
         bins: bins.filter((b) => b.x > 0 || b.y > 0).map((b) => ({ id: b.id, x: b.x, y: b.y })),
       },
       value: snaps.map((s) => ({ at: s.at, value: Number(s.value) / 1e9 })),

@@ -213,7 +213,7 @@ export interface Portfolio {
 
 export interface PfDetail {
   position: PfPosition;
-  chart: { active: number | null; bins: Array<{ id: number; x: number; y: number }> };
+  chart: { active: number | null; binStep?: number | null; bins: Array<{ id: number; x: number; y: number }> };
   value: Array<{ at: string; value: number }>;
   history: Array<{ at: string; kind: string; status: string; reason: string | null; signature: string | null; signatures: string[]; solDelta: number | null; feeLamports: number | null; dryRun: boolean }>;
   logs: Array<{ at: string; kind: string; status: string; reason: string | null; error: string | null }>;
