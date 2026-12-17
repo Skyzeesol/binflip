@@ -169,11 +169,14 @@ export class TxSender {
   }
 }
 
+const RPC_TIMEOUT_MS = 30_000;
+
 /** Connection that uses the global fetch (honours NODE_USE_ENV_PROXY in sandboxes). */
 export function createConnection(rpcUrl: string, wsUrl?: string): Connection {
   return new Connection(rpcUrl, {
     commitment: "confirmed",
     ...(wsUrl ? { wsEndpoint: wsUrl } : {}),
-    fetch: globalThis.fetch as never,
+    // No request may hang forever (a stuck read would freeze the manager's loop).
+    fetch: ((url: string, init?: RequestInit) => globalThis.fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(RPC_TIMEOUT_MS) })) as never,
   });
 }

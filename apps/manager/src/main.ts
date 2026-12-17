@@ -58,6 +58,7 @@ const TICK_MS = Number(process.env.MANAGER_TICK_MS ?? 30_000);
  * last tick, the next tick comes after MANAGER_FAST_TICK_MS instead, so exits and flips follow a moving price.
  */
 const FAST_TICK_MS = Math.min(TICK_MS, Number(process.env.MANAGER_FAST_TICK_MS ?? 15_000));
+const TICK_WATCHDOG_MS = Number(process.env.MANAGER_TICK_WATCHDOG_MS ?? 300_000);
 /** AUTO reopen requests (dry-run closes happen here; live closes in the executor). */
 let opens: Queue<OpenJob>;
 /** Active bin per pool on the last tick. */
@@ -114,19 +115,19 @@ await runService("manager", async ({ config, log }) => {
   const tick = async () => {
     if (running) return;
     running = true;
+    let watchdog: NodeJS.Timeout | undefined;
     try {
-      moved = await manageAll(
-        db,
-        builder,
-        dryRun,
-        log,
-        notifyFn,
-        management,
-        BigInt(config.COMPOUND_MIN_LAMPORTS),
-      );
+      // A hung RPC call must not stop management for good: give up on the turn after TICK_WATCHDOG_MS.
+      moved = await Promise.race([
+        manageAll(db, builder, dryRun, log, notifyFn, management, BigInt(config.COMPOUND_MIN_LAMPORTS)),
+        new Promise<boolean>((_, reject) => {
+          watchdog = setTimeout(() => reject(new Error(`tick took longer than ${TICK_WATCHDOG_MS / 1000}s`)), TICK_WATCHDOG_MS);
+        }),
+      ]);
     } catch (err) {
       log.error({ err: (err as Error).message }, "tick failed");
     } finally {
+      clearTimeout(watchdog);
       running = false;
     }
   };
@@ -616,6 +617,12 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
           hardStopBps: m?.hardStopBps ?? null,
           oorAboveMinutes: m?.oorAboveMinutes ?? null,
           exitRulesSaved: true,
+          // Chain data at adoption, so the panel shows bins, range and composition before the first management read.
+          ...geometry(info),
+          currentValueSol: String(value / 1e9),
+          unclaimedFeeSol: String((Number(pb.feeY) + Number(pb.feeX) * Math.pow(1 + info.binStep / 10_000, info.activeBinId)) / 1e9),
+          chainBins: pb.bins.filter((b) => b.x > 0 || b.y > 0),
+          lastManagedAt: new Date(),
         })
         .onConflictDoNothing()
         .returning({ id: schema.positions.id });

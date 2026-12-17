@@ -3,7 +3,8 @@ import type { FastifyInstance } from "fastify";
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
-import { NOTIFICATION_KINDS, QUEUES, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
+import { PublicKey } from "@solana/web3.js";
+import { NOTIFICATION_KINDS, QUEUES, DlmmTxBuilder, createConnection, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 import bs58 from "bs58";
 import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary, rowLedger } from "./portfolioMath.js";
@@ -29,6 +30,12 @@ const n = (v: string | null | undefined) => (v === null || v === undefined ? nul
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: Db, config: Config) {
+  let reader: DlmmTxBuilder | null = null;
+  const chainBins = async (pool: string, position: string) => {
+    reader ??= new DlmmTxBuilder(createConnection(config.SOLANA_RPC_URL), PublicKey.default);
+    const [info, pb] = await Promise.all([reader.poolInfo(pool), reader.positionBins(pool, position)]);
+    return { active: info.activeBinId, bins: pb.bins.filter((b) => b.x > 0 || b.y > 0) };
+  };
   const tokens = new TokenInfoClient();
   const conn = { connection: { url: config.REDIS_URL } as never };
   const management = new Queue<ManagementJob>(QUEUES.MANAGEMENT, conn);
@@ -426,17 +433,32 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       .orderBy(asc(schema.pnlSnapshots.takenAt))
       .limit(2000);
     const sim = r.p.simState as { bins?: Array<{ id: number; x: number; y: number }>; activeId?: number } | null;
-    const bins = (r.p.dryRun ? sim?.bins : r.p.chainBins) ?? [];
+    let bins = (r.p.dryRun ? sim?.bins : r.p.chainBins) ?? [];
+    let active = r.p.activeBinId ?? sim?.activeId ?? null;
+    // Live open DLMM position the manager has not read yet (just adopted, or its turn is late): read the bins
+    // from chain for the chart (display only, nothing is written).
+    if (!r.p.dryRun && r.p.state !== "CLOSED" && r.p.protocol === "dlmm" && r.p.ourPosition && !bins.length) {
+      const live = await chainBins(r.p.pool, r.p.ourPosition).catch(() => null);
+      if (live) {
+        bins = live.bins;
+        active = live.active;
+      }
+    }
+    const history = txs.filter((t) => t.status !== "skipped");
     return {
       position: view(r.p, r.label, tok),
       chart: {
-        active: r.p.activeBinId ?? sim?.activeId ?? null,
+        active,
         bins: bins.filter((b) => b.x > 0 || b.y > 0).map((b) => ({ id: b.id, x: b.x, y: b.y })),
       },
       value: snaps.map((s) => ({ at: s.at, value: Number(s.value) / 1e9 })),
-      history: txs
-        .filter((t) => t.status !== "skipped")
-        .map((t) => ({
+      history: [
+        // A position we did not open ourselves (opened from Meteora/Phantom with the bot wallet) has no open tx of
+        // ours: show when it was taken into management instead of an empty list.
+        ...(r.p.origin === "manual" && r.p.leaderId === null && !history.some((t) => t.kind === "open")
+          ? [{ at: r.p.openedAt ?? r.p.createdAt, kind: "adopt", status: "confirmed", reason: "adopted_manual", signature: null, signatures: [] as string[], solDelta: null, feeLamports: null, dryRun: r.p.dryRun }]
+          : []),
+        ...history.map((t) => ({
           at: t.createdAt,
           kind: t.kind,
           status: t.status,
@@ -447,6 +469,7 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
           feeLamports: t.feeLamports === null ? null : Number(t.feeLamports),
           dryRun: t.dryRun,
         })),
+      ],
       logs: txs.map((t) => ({ at: t.updatedAt ?? t.createdAt, kind: t.kind, status: t.status, reason: t.reason, error: t.error })),
     };
   });

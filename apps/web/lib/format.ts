@@ -13,6 +13,7 @@ export const time = (iso: string) => new Date(iso).toLocaleString("tr-TR", { day
 
 /** Turkish labels for machine reasons (txs.reason). */
 export const REASONS: Record<string, string> = {
+  adopted_manual: "Bot cüzdanında bulundu, yönetime alındı",
   position_not_copied: "Kopyalanmamış pozisyon",
   meme_protection: "Meme koruması",
   strategy_not_copied: "Strateji ayarlarda yok",

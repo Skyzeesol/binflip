@@ -27,7 +27,7 @@ function Modal({ title, onClose, children, wide = false }: { title: React.ReactN
   );
 }
 
-const KIND_TR: Record<string, string> = { open: "Open", add: "Add", remove: "Decrease", close: "Close", claim: "Claim fees", compound: "Compound", flip: "Flip", swap: "Swap", rebalance: "Rebalance", reshape: "Reshape", withdraw: "Withdraw" };
+const KIND_TR: Record<string, string> = { adopt: "Adopted", open: "Open", add: "Add", remove: "Decrease", close: "Close", claim: "Claim fees", compound: "Compound", flip: "Flip", swap: "Swap", rebalance: "Rebalance", reshape: "Reshape", withdraw: "Withdraw" };
 const STATUS_TR: Record<string, string> = { planned: "planlandı", submitted: "gönderildi", confirmed: "onaylandı", failed: "başarısız", skipped: "atlandı", simulated: "simüle" };
 
 /** LP Agent "Position details": PnL, age, liquidity, fee, price-bin chart, history (CSV) and logs. */
