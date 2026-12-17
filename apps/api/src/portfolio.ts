@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
 import { NOTIFICATION_KINDS, QUEUES, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
@@ -311,6 +311,17 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
       }))];
       list = [...list, ...shown.map((l) => l.row)];
     }
+    // Positions in the bot wallet that we have no record of yet (the user opened them, e.g. on Meteora): LP Agent
+    // lists them at once. The manager adopts them after two scans ~2 min apart (or never, with Manage Manual
+    // Position off), so until then they are shown from Meteora's wallet data, flagged, with no actions.
+    if (q.status === "open" && (q.protocol === "all" || q.protocol === "dlmm") && q.source !== "auto") {
+      const found = await discovered(req.userId!).catch(() => [] as Awaited<ReturnType<typeof discovered>>);
+      const shown = found.filter((d) => !q.pool || d.p.pool === q.pool);
+      const dtok = await tokenMap(shown.map((d) => (d.p.mintX === WSOL_MINT ? d.p.mintY : d.p.mintX)).filter((m): m is string => !!m));
+      for (const t of dtok) tok.set(...t);
+      out = [...out, ...shown.map((d) => ({ ...view(d.p, null, tok), invested: 0, pnl: null, pnlPct: null, dpr: null, feePct: null, discovered: d.managed ? ("adopting" as const) : ("unmanaged" as const) }))];
+      list = [...list, ...shown.map((d) => ({ p: d.p, label: null }))];
+    }
     const pools = [...new Map(list.map(({ p }) => [p.pool, { pool: p.pool, token: view(p, null, tok).token?.symbol ?? null }])).values()];
     return { positions: out, pools };
   });
@@ -348,6 +359,56 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     const byAddr = new Map<string, (typeof found)[number]>();
     for (const f of found.sort((a, b) => a.p.createdAt.getTime() - b.p.createdAt.getTime())) byAddr.set(f.p.ourPosition!, f);
     return [...byAddr.values()].map((row) => ({ row, ...onChain.get(row.p.ourPosition!)!, closing: closing.has(row.p.id) }));
+  }
+
+  /** Bot-wallet positions on chain (Meteora wallet portfolio) with no row of ours at all. Display only. */
+  async function discovered(userId: string): Promise<Array<{ p: Pos; managed: boolean }>> {
+    if (config.mode !== "live") return [];
+    const [w] = await db.select().from(schema.agentWallets).where(eq(schema.agentWallets.userId, userId));
+    if (!w) return [];
+    const r = (await meteora.walletOpen(w.publicKey)) as { pools?: Array<Record<string, unknown>> };
+    const seen: Array<{ pool: Record<string, unknown>; address: string; single: boolean }> = [];
+    for (const pool of r.pools ?? []) {
+      const ps = Array.isArray(pool.listPositions) ? (pool.listPositions as string[]) : [];
+      for (const a of ps) seen.push({ pool, address: a, single: ps.length === 1 });
+    }
+    if (!seen.length) return [];
+    const known = await db.select({ a: schema.positions.ourPosition }).from(schema.positions).where(and(eq(schema.positions.userId, userId), inArray(schema.positions.ourPosition, seen.map((x) => x.address))));
+    const knownSet = new Set(known.map((k) => k.a));
+    const fresh = seen.filter((x) => !knownSet.has(x.address));
+    if (!fresh.length) return [];
+    const [m] = await db.select({ enabled: schema.manualSettings.enabled }).from(schema.manualSettings).where(eq(schema.manualSettings.userId, userId));
+    const managed = m ? m.enabled : true; // no settings row = on (the manager's default)
+    const blank = Object.fromEntries(Object.keys(getTableColumns(schema.positions)).map((k) => [k, null])) as unknown as Pos;
+    const now = new Date();
+    return fresh.map(({ pool, address, single }) => {
+      const at = num(pool.updatedAt) ? new Date(num(pool.updatedAt) * 1000) : now;
+      const p: Pos = {
+        ...blank,
+        id: randomUUID(),
+        userId,
+        protocol: "dlmm",
+        pool: String(pool.poolAddress),
+        ourPosition: address,
+        state: "ACTIVE",
+        dryRun: false,
+        managementMode: "mirror",
+        origin: "manual",
+        mintX: String(pool.tokenXMint ?? "") || null,
+        mintY: String(pool.tokenYMint ?? "") || null,
+        depositedSol: 0n,
+        claimedFeeSol: "0",
+        compoundedFeeSol: "0",
+        withdrawnSol: "0",
+        currentValueSol: single ? String(num(pool.balancesSol) + num(pool.unclaimedFeesSol)) : null,
+        unclaimedFeeSol: single ? String(num(pool.unclaimedFeesSol)) : null,
+        binStep: num(pool.binStep) || null,
+        exitRulesSaved: false,
+        createdAt: at,
+        updatedAt: at,
+      } as Pos;
+      return { p, managed };
+    });
   }
 
   // ── Position details: numbers, bins, history, logs ─────────────────────

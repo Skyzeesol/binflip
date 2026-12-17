@@ -796,3 +796,9 @@ Kullanıcı: BROK/SOL "Auto" kopya (`3RqqtdkGzHGDqDBHGSdvpb8JwBFVZJWe6Shrh48H2Ev
   - API yedeği: açık canlı DLMM pozisyonu hiç okunmamışsa ya da son okuma 2 dk'dan eskiyse değer + fee Meteora'nın cüzdan portföyünden (LP Agent'ın kaynağı; havuzda tek pozisyonumuz varsa), aralık havuz hesabının aktif bin'inden (`active_id` @76, `bin_step` @80; 5ouVja'da 80 doğrulandı). Sadece gösterim, DB'ye yazılmaz, karar verilmez. Satırda "Meteora verisi" rozeti.
   - Adresi boş açık kayıtlar (zincirde pozisyonumuz yok) 10 dk sonra `not_opened_on_chain` ile kapanır (boş defter, PnL 0); panelde "Zincirde yok" ve "lider …" etiketi. DLMM Pro etiketi düzeltildi.
 - **Yönetim:** manager turu düşünce TP/SL/flip de çalışmıyordu; artık turun düşmesine yol açan adımlar izole. Boş/başarısız okuma karar üretmez (§38).
+
+## 54. Kendi açılan pozisyon panelde hemen görünür (17 Aralık 2026)
+
+Kullanıcı (sesli): "Manuel pozisyon açtım ama Open Positions'ta görünmüyor." Zincir: bot cüzdanında 16:35:07'de açılan Blanda/SOL (`C5DPxK…`, 3,49 SOL, 4 işlem; Meteora arayüzü), kullanıcı 2 dk sonra baktı. Manager kendi açmadığı pozisyonu iki taramada ≥2 dk arayla görünce yönetime alıyor (§47): panele gelmesi 4–6 dk sürebiliyordu; "Manage Manual Position" kapalıysa hiç görünmüyordu.
+- API: bot cüzdanının Meteora portföyünde olup hiçbir kaydımızda olmayan pozisyonlar Open Positions'a eklenir (sadece gösterim, DB'ye yazılmaz): değer/fee havuzda tek pozisyonsa Meteora'dan. Rozet "Yeni · yönetime alınıyor" ya da (ayar kapalıysa) "Yönetilmiyor". İşlem menüsü sadece Solscan; manager yönetime alınca normal satır olur.
+- Bot kopyasının satırı onaydan saniyeler sonra yazıldığı için bir kopya çok kısa süre "Yeni" görünebilir.

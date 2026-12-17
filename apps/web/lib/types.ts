@@ -120,6 +120,8 @@ export interface PfPosition {
   notOnChain?: boolean;
   /** Ours exists, not read by the manager yet. */
   unread?: boolean;
+  /** On chain in the bot wallet, no record yet: "adopting" (manager will take it over) or "unmanaged" (Manage Manual Position off). */
+  discovered?: "adopting" | "unmanaged";
   /** Value/fee from Meteora's wallet data (the bot's own read is missing or late). */
   chainFallback?: boolean;
   source: "auto" | "manual";

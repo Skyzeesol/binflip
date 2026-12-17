@@ -30,6 +30,18 @@ export function PairCell({ p }: { p: PfPosition }) {
               {p.leftoverClosing ? "Kapatılıyor…" : "Zincirde açık kaldı"}
             </span>
           )}
+          {p.discovered && (
+            <span
+              className="src src-dry"
+              title={
+                p.discovered === "adopting"
+                  ? "Bot cüzdanında yeni bulundu (senin açtığın pozisyon). Bot birkaç dakika içinde yönetime alacak; o zamana kadar değer Meteora'dan, işlem menüsü kapalı."
+                  : "Bot cüzdanında var ama yönetilmiyor: Settings → General → Manage Manual Position kapalı. Açarsan bot birkaç dakika içinde yönetime alır."
+              }
+            >
+              {p.discovered === "adopting" ? "Yeni · yönetime alınıyor" : "Yönetilmiyor"}
+            </span>
+          )}
           {p.notOnChain && (
             <span className="src src-dry" title="Bu kopya için bot cüzdanında zincirde bir pozisyon yok (açılış gönderilmedi ya da yarıda kaldı). Okunacak bir şey olmadığı için değer, fee, PnL ve aralık boş; TP/SL ve rebalance bu satırda çalışmaz. Gösterilen adres liderin pozisyonu.">
               Zincirde yok
@@ -218,7 +230,7 @@ export function OpenPositions({ list, actions }: { list: PfPosition[]; actions: 
                     <td className={`num ${tone(p.dpr)}`}><Pct v={p.dpr} /></td>
                     <td style={{ minWidth: 190 }}><RangeBar p={p} mode={rangeMode} /></td>
                     <td>
-                      {p.leftover ? <span className="muted">—</span> : (
+                      {p.leftover || p.discovered ? <span className="muted">—</span> : (
                       <button className="exits-badge" onClick={(e) => (e.stopPropagation(), actions.exits(p))}>
                         {p.exits.takeProfitPct || p.exits.stopLossPct ? `TP ${p.exits.takeProfitPct ?? "—"}% · SL ${p.exits.stopLossPct ?? "—"}%` : "Set"}
                       </button>

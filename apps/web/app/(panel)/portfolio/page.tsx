@@ -67,10 +67,12 @@ export default function PortfolioPage() {
   }, [load]);
 
   const actions: RowActions = {
-    open: (p) => setDetail(p.id),
-    exits: (p) => setExits(p),
+    open: (p) => (p.discovered ? window.open(`https://solscan.io/account/${p.position}`, "_blank") : setDetail(p.id)),
+    exits: (p) => (p.discovered ? undefined : setExits(p)),
     menu: (p) =>
-      p.leftover
+      p.discovered
+        ? [{ label: "View on Solscan", onClick: () => window.open(`https://solscan.io/account/${p.position}`, "_blank") }]
+        : p.leftover
         ? [
             { label: "Details", onClick: () => setDetail(p.id) },
             ...(p.position ? [{ label: "View on Solscan", onClick: () => window.open(`https://solscan.io/account/${p.position}`, "_blank") }] : []),
