@@ -646,3 +646,25 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
   - Cüzdan art arda 3 okumada da boş görünürse satış `sell_short` (`missing`) kaydıyla bitiyor.
   - Taşıma işlemlerinin token farkı imza başına önbelleğe alınıyor.
   - Testler 151/151.
+
+## 39. Taşınamayan kopyalar: Token-2022 transfer ücreti + güvenlik ağı (20 Aralık 2026, `mm/transfer-fee`)
+
+- Kullanıcı: "bot yeniden takılmış, kökten çöz".
+  - ZCAT kopyası (`CALzu…`) 18 Ara 16:35'ten itibaren 17+ saat taşınmadı.
+  - 20 Ara 15:00'te açılan kopya (`HhJ1…`, havuz `EWhJZaM3…`) hiç taşınmadı; fiyat 8 bin aşağıdaydı.
+  - Lider (`7df5MHYT…`, GcEZ'nin 18 Ara'da fonladığı yeni cüzdan) aynı pozisyonları taşımaya devam etti.
+- **Kök sebep:** iki token da Token-2022 ve transfer ücretli (ZCAT %3, diğeri %1).
+  - SDK taşımayı net miktara göre ±%1 sınırla kuruyor (`min_withdraw` / `max_deposit`, `slippagePct: 1`).
+  - Net transfer cüzdana ücret kadar eksik ulaşıyor. Ücret ≥ %1 olunca program her taşımayı `ExceededAmountSlippageTolerance` (6003, `rebalance_wrapper.rs:260`) ile reddediyor.
+  - Pozisyon eski "mixed" hatasında olduğu gibi tek tarafta kaldı. Bot zinciri bozmadığı için hiçbir işlem gönderilmedi (simülasyonda düştü, `rebalance_failed`).
+- **Düzeltme (`packages/core/src/meteora/dlmmTx.ts`):**
+  - `transferFeeBps` mint'in TransferFeeConfig uzantısını okuyor (eski/yeni ücretin büyüğü).
+  - `rebalanceOne` sınırı ücret + %0,5 kadar genişletiyor (`slippageWithTransferFee`). Sınır sadece net (geri konmayan) miktara uygulandığı için maliyeti o birkaç birimin ücreti kadar.
+- **Mainnet simülasyonu** (imza kontrolü kapalı, gerçek pozisyon):
+  - `HhJ1…` taşıması öncesi 6003; düzeltmeyle OK (61k CU).
+  - Ücretsiz token'lı `7gZt…` taşıması da OK.
+- **Güvenlik ağı (yeni):** `MM_STUCK_CLOSE_MIN` (varsayılan 20 dk, 0 = kapalı).
+  - Bu süre boyunca taşınamayan kopya `stuck_close` kaydıyla kapatılıyor ve token'ı satılıyor.
+  - Bilinmeyen başka bir sebep çıksa da kopya saatlerce aralık dışında, yönetimsiz kalmaz.
+  - 10 dk'daki `rebalance_stuck` alarmı yerinde.
+- Testler: mm 152/152, core 182/182 (gerçek iki mint'in uzantı verisiyle).

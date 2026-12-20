@@ -119,6 +119,7 @@ tail -f mm-data/live.$(date -u +%F).jsonl
 | `leader_position_gone` | Liderin pozisyonu zincirde yok: lider kapatmış sayıldı (kaçırılan kapanış güvencesi) |
 | `position_result` | Kapanan kopyanın sonucu, kendi işlemlerinden (açılış, taşımalar, hatalı taşımalar, kapanış, satışlar) okunur: `netLamports` (cüzdanın SOL değişimi), `netExRentLamports` (bu işlemlerin açtığı token hesabının kirası hariç; hesap boşalınca `accounts_closed` ile geri döner), `feeLamports`, `holdSec`, `moves`, `unsold`. `complete: false` = pozisyonun bazı işlemlerini bilmiyoruz (elle kapatıldı ya da bu sürümden önce açıldı), sayılmaz |
 | `rebalance_stuck` | Pozisyonun taşınması gerekiyor ama 10 dakikadır taşınamıyor (her denemede `rebalance_dropped` / `rebalance_failed`). Sağlık kontrolü 15 dakikada kırmızıya döner. `live-status.json`: `rebalancesStuck`, `oldestRebalanceStuckSec` |
+| `stuck_close` | Güvenlik ağı: `MM_STUCK_CLOSE_MIN` dakikadır (varsayılan 20, 0 = kapalı) taşınamayan kopya kapatıldı ve token'ı satışa gitti. Sebep ne olursa olsun kopya saatlerce aralık dışında, yönetimsiz kalmaz. `reason` son taşıma engelini gösterir |
 | `close_continues_in_background` | Lider kapattı; kapanış `MM_CLOSE_WAIT_MS` (15 sn) içinde bitmedi, arka planda sürüyor. Lider akışı bu arada diğer işlemleri okumaya devam eder |
 | `loss_limit_hit` / `loss_budget_reset` | Zarar sınırı (aşağıda) aşıldı, `STOP` yazıldı / `STOP` silindi, bütçe sıfırlandı |
 

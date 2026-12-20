@@ -44,6 +44,8 @@ export interface MmConfig {
   maxLossLamports: bigint;
   /** How long the leader feed waits for a copy's close before reading on (the close goes on). */
   closeWaitMs: number;
+  /** A copy that cannot be moved for this many minutes is closed (LiveOptions.stuckCloseSec); 0 = off. */
+  stuckCloseMin: number;
 }
 
 export class ConfigError extends Error {}
@@ -129,6 +131,7 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     leadersMax: int("MM_LEADERS_MAX", 4, 1, 6),
     maxLossLamports: env.MM_MAX_LOSS_SOL === "0" ? 0n : sol("MM_MAX_LOSS_SOL", 0, 0.01, 1000),
     closeWaitMs: int("MM_CLOSE_WAIT_MS", 15_000, 0, 300_000),
+    stuckCloseMin: int("MM_STUCK_CLOSE_MIN", 20, 0, 1440),
   };
   if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);

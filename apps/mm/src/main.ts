@@ -133,6 +133,7 @@ await runService("mm", async ({ config, log }) => {
       stale: staleNow,
       idleSec: cfg.idleExitSec || undefined,
       maxLossLamports: cfg.maxLossLamports || undefined,
+      stuckCloseSec: cfg.stuckCloseMin ? cfg.stuckCloseMin * 60 : undefined,
       closeEmptyAccountsMs: cfg.closeEmptyAccountsMin ? cfg.closeEmptyAccountsMin * 60_000 : undefined,
       stateFile: path.join(OUT_DIR, "live-state.json"),
       killFile: process.env.MM_KILL_FILE ?? path.join(OUT_DIR, "STOP"),
@@ -140,7 +141,7 @@ await runService("mm", async ({ config, log }) => {
       sellFile: process.env.MM_SELL_FILE ?? path.join(OUT_DIR, "SELL.json"),
     }, log, (kind, obj) => write(kind, obj));
     const balance = await conn.getBalance(owner);
-    log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions, maxLossSol: cfg.maxLossLamports ? Number(cfg.maxLossLamports) / 1e9 : "off" }, "LIVE: mm will send transactions");
+    log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions, maxLossSol: cfg.maxLossLamports ? Number(cfg.maxLossLamports) / 1e9 : "off", stuckCloseMin: cfg.stuckCloseMin || "off" }, "LIVE: mm will send transactions");
   }
   const binSteps = new Map<string, number>();
 

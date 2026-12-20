@@ -68,6 +68,12 @@ export interface LiveOptions {
    * Deleting the kill file resumes with a fresh budget (LP Agent's fund protection works the same way).
    */
   maxLossLamports?: bigint;
+  /**
+   * Safety net (seconds, 0/unset = off): a copy that needs a move and has not managed one for this
+   * long is closed (reason `rebalance_stuck`) and its token sold, instead of sitting out of range,
+   * unmanaged, for hours whatever the cause (pilot: ETCHY 16 Dec, ZCAT 18 Dec, a 1 % fee token 20 Dec).
+   */
+  stuckCloseSec?: number;
 }
 
 interface OurPosition {
@@ -714,6 +720,13 @@ export class LiveMm {
       s.reported = true;
       this.record("live", { t, kind: "rebalance_stuck", position: p.position, pool: p.pool, since: s.since, reason });
       this.log.warn({ position: p.position, pool: p.pool, minutes: Math.round((t - s.since) / 60), reason }, "live: position needs a move and has not managed one");
+    }
+    const limit = this.opts.stuckCloseSec ?? 0;
+    if (limit > 0 && t - s.since >= limit && !p.closeRequested) {
+      this.record("live", { t, kind: "stuck_close", position: p.position, pool: p.pool, leaderPosition: p.leaderPosition, since: s.since, minutes: Math.round((t - s.since) / 60), reason });
+      this.log.warn({ position: p.position, pool: p.pool, reason }, "live: closing a copy that could not be moved");
+      // queued behind the action running now (this is called inside exclusive): not awaited
+      void this.close(p, "rebalance_stuck").catch((err) => this.log.warn({ position: p.position, err: String(err) }, "live: stuck close failed (retried by the next tick)"));
     }
   }
 

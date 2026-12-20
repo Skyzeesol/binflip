@@ -31,6 +31,44 @@ const DLMM = require("@meteora-ag/dlmm") as DLMMClass & DLMMModule;
 /** Bins one add can cover; wider ranges go through extended positions + chunked adds. */
 const MAX_BINS_SIMPLE = 70;
 
+/**
+ * Token-2022 transfer fee of a mint, in basis points (the larger of the older and newer fee, so a
+ * fee that changes at an epoch boundary is covered either way); 0 for a plain SPL mint or a
+ * Token-2022 mint without the TransferFeeConfig extension.
+ *
+ * `tlv` is the mint's extension data (spl-token Mint.tlvData): records of [type u16][length u16][data];
+ * TransferFeeConfig is type 1: two authorities (64), withheld amount (8), then the older and newer
+ * fee, each { epoch u64, maximumFee u64, basisPoints u16 }.
+ */
+export function transferFeeBps(tlv: Uint8Array | undefined | null): number {
+  if (!tlv?.length) return 0;
+  const b = Buffer.from(tlv.buffer, tlv.byteOffset, tlv.byteLength);
+  for (let o = 0; o + 4 <= b.length; ) {
+    const type = b.readUInt16LE(o);
+    const len = b.readUInt16LE(o + 2);
+    if (type === 0 && len === 0) break; // padding
+    if (type === 1 && len >= 108 && o + 4 + len <= b.length) {
+      const d = o + 4;
+      return Math.max(b.readUInt16LE(d + 72 + 16), b.readUInt16LE(d + 72 + 18 + 16));
+    }
+    o += 4 + len;
+  }
+  return 0;
+}
+
+/**
+ * The SDK bounds a rebalance by min-withdraw / max-deposit = the NET amount of each token ± slippage
+ * %, but the net transfer of a Token-2022 token with a transfer fee arrives smaller by that fee: at a
+ * fee ≥ the slippage every move fails on chain with ExceededAmountSlippageTolerance (6003, rebalance_wrapper.rs).
+ * Pilot, 18–20 Dec: ZCAT (3 % fee) and a 1 % fee token stayed frozen out of range for hours.
+ * The bound applies to the net amounts only (what a move does not put back), so widening it by the
+ * fee costs at most that fee on those few units.
+ */
+export function slippageWithTransferFee(slippagePct: number, feeBpsX: number, feeBpsY: number): number {
+  const fee = Math.max(feeBpsX, feeBpsY);
+  return fee > 0 ? Math.min(100, slippagePct + fee / 100 + 0.5) : slippagePct;
+}
+
 export interface BuiltTxs {
   /** In order; each must confirm before the next is sent. */
   txs: Transaction[];
@@ -168,7 +206,9 @@ export class DlmmTxBuilder {
       p.adds.map((a) => ({ minDeltaId: new BN(a.minDeltaId), maxDeltaId: new BN(a.maxDeltaId), x0: bn(a.x0), y0: bn(a.y0), deltaX: bn(a.deltaX), deltaY: bn(a.deltaY), favorXInActiveBin: p.favorX })),
       p.removes.map((r) => ({ minBinId: r.minBinId === null ? null : new BN(r.minBinId), maxBinId: r.maxBinId === null ? null : new BN(r.maxBinId), bps: new BN(r.bps) })),
     );
-    const { initBinArrayInstructions, rebalancePositionInstruction } = await d.rebalancePosition(sim, new BN(p.maxActiveBinSlippage), this.owner, p.slippagePct);
+    const fee = (t: { mint?: { tlvData?: Uint8Array } }) => transferFeeBps(t.mint?.tlvData);
+    const slippage = slippageWithTransferFee(p.slippagePct, fee(d.tokenX as never), fee(d.tokenY as never));
+    const { initBinArrayInstructions, rebalancePositionInstruction } = await d.rebalancePosition(sim, new BN(p.maxActiveBinSlippage), this.owner, slippage);
     const tx = new Transaction().add(...initBinArrayInstructions, ...rebalancePositionInstruction);
     const r = sim.simulationResult;
     return {
