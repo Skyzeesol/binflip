@@ -123,6 +123,10 @@ Not: Kâr eden cüzdanlarda otomatik çıkış kapalı (liderle çıkılıyor).
 
 ---
 
+## 5.1 Sunucu komutları (kullanıcı kuralı)
+
+Kullanıcıya verilen her sunucu komutu, kendi bilgisayarından doğrudan çalıştırılabilecek şekilde `ssh binflip@5.222.2.209 '…'` ile başlar (ör. `ssh binflip@5.222.2.209 'cd ~/binflip && git pull --ff-only && ./deploy/update.sh --live'`). Claude'un sunucuya ssh erişimi yok; komutu kullanıcı çalıştırır.
+
 ## 6. Güvenlik kuralları (zorunlu)
 
 - **Ayrı agent cüzdanı.** Ana cüzdanın anahtarı asla kullanılmaz.
