@@ -1,4 +1,4 @@
-import { and, eq, inArray, max, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, max } from "drizzle-orm";
 import type { Db } from "./client.js";
 import { txs } from "./schema.js";
 
@@ -27,7 +27,8 @@ export async function positionActivity(db: Db, positionId: string, now = new Dat
         eq(txs.positionId, positionId),
         eq(txs.dryRun, false),
         inArray(txs.status, ["planned", "submitted"]),
-        sql`${txs.updatedAt} > ${new Date(now.getTime() - IN_FLIGHT_MS)}`,
+        // Through the column (not a raw sql param): postgres-js cannot serialize a raw Date and the query failed.
+        gt(txs.updatedAt, new Date(now.getTime() - IN_FLIGHT_MS)),
       ),
     )
     .limit(1);

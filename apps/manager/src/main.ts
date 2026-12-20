@@ -4,7 +4,7 @@ import { syncLedgers } from "./ledgerSync.js";
 import { AdoptionGate, creationSignature } from "./adopt.js";
 import { sellStrandedTokens } from "./strandedTokens.js";
 import { Redis } from "ioredis";
-import { and, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { PublicKey } from "@solana/web3.js";
 import {
   DlmmTxBuilder,
@@ -542,7 +542,7 @@ async function discoverManual(db: Db, builder: DlmmTxBuilder, log: Logger, notif
             eq(schema.txs.positionId, k.id),
             inArray(schema.txs.status, ["planned", "submitted"]),
             // An unfinished auto-rebalance holds the money between the old and the new account: never "closed".
-            sql`(${schema.txs.createdAt} > ${new Date(Date.now() - 30 * 60_000)} or ${schema.txs.kind} = 'rebalance')`,
+            or(gt(schema.txs.createdAt, new Date(Date.now() - 30 * 60_000)), eq(schema.txs.kind, "rebalance")),
           ),
         );
       if ((moving?.n ?? 0) > 0) continue;
