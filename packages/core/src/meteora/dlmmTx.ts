@@ -347,7 +347,7 @@ export class DlmmTxBuilder {
     pool: string;
     amount: bigint;
     slippageBps: number;
-  }): Promise<{ built: BuiltTxs; outLamports: bigint; minOutLamports: bigint; impactBps: number } | null> {
+  }): Promise<{ built: BuiltTxs; inAmount: bigint; outLamports: bigint; minOutLamports: bigint; impactBps: number } | null> {
     if (p.amount <= 0n) return null;
     const d = await this.pool(p.pool);
     const solIsY = d.lbPair.tokenYMint.toBase58() === WSOL_MINT;
@@ -367,6 +367,8 @@ export class DlmmTxBuilder {
     });
     return {
       built: { txs: [tx], extraSigners: new Map(), position: null },
+      // Partial fill: the pool's liquidity (in the bin arrays read) may take only part of `amount`.
+      inAmount: BigInt(quote.consumedInAmount.toString()),
       outLamports: BigInt(quote.outAmount.toString()),
       minOutLamports: BigInt(quote.minOutAmount.toString()),
       impactBps: Math.round(Number(quote.priceImpact.toString()) * 100),

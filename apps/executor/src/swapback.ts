@@ -71,6 +71,7 @@ export function startSwapBack(p: {
       const onSignature = async (sig: string) => void (await update(row.id, { status: "submitted", signature: sig }));
       let route = "jupiter";
       let outLamports: bigint;
+      let sold = amount;
       try {
         const q = await jupiter.quoteToSol(j.mint, amount, slippageBps);
         const { tx, lastValidBlockHeight } = await jupiter.buildSwap(q, p.publicKey, 2_000_000);
@@ -80,17 +81,38 @@ export function startSwapBack(p: {
       } catch (jupErr) {
         // No route on Jupiter (or Jupiter down): fall back to the pool we LP'd in.
         log.warn({ err: (jupErr as Error).message, noRoute: jupErr instanceof NoRouteError }, "jupiter swap failed, trying pool");
+        if (!j.pool) throw jupErr;
         const q = await builder.swapTokenToSol({ pool: j.pool, amount, slippageBps });
-        if (!q) throw new Error("nothing to swap");
+        if (!q || q.inAmount <= 0n) throw new Error("pool has no liquidity for this swap");
         await sender.send(q.built.txs[0]!, [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS, onSignature });
         outLamports = q.outLamports;
+        sold = q.inAmount;
         route = "DLMM havuzu";
       }
 
-      await update(row.id, { status: "confirmed", reason: j.hold ? "retention_sold" : null, solDelta: outLamports, tokenDelta: (-amount).toString(), attempts: job.attemptsMade + 1 });
+      const prevSol = row.solDelta ?? 0n;
+      const prevTokens = (row.plan as { soldSoFar?: string } | null)?.soldSoFar;
+      const soldSoFar = (prevTokens ? BigInt(prevTokens) : 0n) + sold;
+      if (sold < amount) {
+        // The pool filled only part of the sale: record it and keep retrying the rest (it used to be marked
+        // confirmed with the whole amount, leaving the rest in the wallet with nothing selling it).
+        const rest = amount - sold;
+        await update(row.id, {
+          status: "planned",
+          reason: "tokens_left_retrying",
+          signature: null,
+          solDelta: prevSol + outLamports,
+          plan: { ...((row.plan as object | null) ?? {}), mint: j.mint, pool: j.pool, remaining: rest.toString(), soldSoFar: soldSoFar.toString() } as never,
+          attempts: job.attemptsMade + 1,
+        });
+        await notify(j.userId, `🔁 ${j.label}: token'ın bir kısmı satıldı (~${(Number(outLamports) / 1e9).toFixed(4)} SOL, ${route}); havuzda likidite yetmedi, kalanı tekrar denenecek.`);
+        throw new Error(`partial fill: ${rest} left`);
+      }
+
+      await update(row.id, { status: "confirmed", reason: j.hold ? "retention_sold" : null, solDelta: prevSol + outLamports, tokenDelta: (-soldSoFar).toString(), attempts: job.attemptsMade + 1 });
       await notify(j.userId, `🔁 ${j.label}: token → ~${(Number(outLamports) / 1e9).toFixed(4)} SOL (${route})${job.attemptsMade ? `, ${job.attemptsMade + 1}. denemede` : ""}`);
       await sweep(j);
-      return { sold: amount.toString(), route };
+      return { sold: soldSoFar.toString(), route };
     },
     {
       connection: p.connection,
@@ -103,7 +125,7 @@ export function startSwapBack(p: {
     if (!job) return;
     await update(job.data.txId, { status: "planned", reason: "tokens_left_retrying", error: err.message.slice(0, 2000), attempts: job.attemptsMade });
     log.warn({ attempt: job.attemptsMade, err: err.message }, "swap back failed, will retry");
-    if (job.attemptsMade === 1) {
+    if (job.attemptsMade === 1 && !err.message.startsWith("partial fill")) {
       await notify(job.data.userId, `⚠️ ${job.data.label}: token SOL'e çevrilemedi (${err.message.slice(0, 100)}). Satılana kadar tekrar denenecek.`);
     }
   });

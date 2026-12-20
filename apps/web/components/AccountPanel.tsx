@@ -69,6 +69,20 @@ export function AccountPanel({ me, onLogout }: { me: Me; onLogout: () => void })
               {acc.tokens.slice(0, 8).map((t) => (
                 <div key={t.mint}>
                   {t.icon ? <img src={t.icon} alt="" width={16} height={16} /> : null} {t.symbol ?? short(t.mint, 4)} <span className="muted">{t.amount.toLocaleString("tr-TR", { maximumFractionDigits: 4 })}</span>
+                  {(t.valueSol ?? 0) >= 0.001 && (
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      style={{ marginLeft: 6 }}
+                      onClick={() =>
+                        confirm(`${t.symbol ?? short(t.mint, 4)} token'ının tamamı SOL'e satılsın mı? (Jupiter, olmazsa havuz; satılana kadar tekrar denenir.)`) &&
+                        void post("/v1/account/tokens/sell", { mint: t.mint })
+                          .then(() => setMsg(`${t.symbol ?? short(t.mint, 4)} satışı kuyruğa alındı. Telegram'a bildirim gelecek.`))
+                          .catch((e) => setMsg((e as Error).message))
+                      }
+                    >
+                      Sell
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
