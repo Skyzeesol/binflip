@@ -92,11 +92,12 @@ export function startSwapBack(p: {
 
       const prevSol = row.solDelta ?? 0n;
       const prevTokens = (row.plan as { soldSoFar?: string } | null)?.soldSoFar;
-      const soldSoFar = (prevTokens ? BigInt(prevTokens) : 0n) + sold;
-      if (sold < amount) {
+      const out = saleOutcome(amount, sold, prevTokens ? BigInt(prevTokens) : 0n);
+      const soldSoFar = out.soldSoFar;
+      if (!out.done) {
         // The pool filled only part of the sale: record it and keep retrying the rest (it used to be marked
         // confirmed with the whole amount, leaving the rest in the wallet with nothing selling it).
-        const rest = amount - sold;
+        const rest = out.rest;
         await update(row.id, {
           status: "planned",
           reason: "tokens_left_retrying",
@@ -123,7 +124,10 @@ export function startSwapBack(p: {
 
   worker.on("failed", async (job, err) => {
     if (!job) return;
-    await update(job.data.txId, { status: "planned", reason: "tokens_left_retrying", error: err.message.slice(0, 2000), attempts: job.attemptsMade });
+    // Out of attempts: mark it failed, so the stranded-token check (manager) starts a new sale later instead of
+    // seeing a sale that is still "running" forever.
+    const gaveUp = job.attemptsMade >= (job.opts.attempts ?? 1);
+    await update(job.data.txId, { status: gaveUp ? "failed" : "planned", reason: gaveUp ? "tokens_left_gave_up" : "tokens_left_retrying", error: err.message.slice(0, 2000), attempts: job.attemptsMade });
     log.warn({ attempt: job.attemptsMade, err: err.message }, "swap back failed, will retry");
     if (job.attemptsMade === 1 && !err.message.startsWith("partial fill")) {
       await notify(job.data.userId, `⚠️ ${job.data.label}: token SOL'e çevrilemedi (${err.message.slice(0, 100)}). Satılana kadar tekrar denenecek.`);
@@ -262,3 +266,9 @@ async function userSlippage(db: Db, userId: string): Promise<number> {
 }
 
 const minBig = (a: bigint, b: bigint) => (a < b ? a : b);
+
+/** After a sale of `sold` out of `amount`: done, or the rest to retry (a pool can fill only part). */
+export function saleOutcome(amount: bigint, sold: bigint, soldBefore: bigint): { done: boolean; rest: bigint; soldSoFar: bigint } {
+  const rest = sold >= amount ? 0n : amount - sold;
+  return { done: rest === 0n, rest, soldSoFar: soldBefore + sold };
+}
