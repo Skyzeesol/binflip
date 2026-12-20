@@ -88,6 +88,22 @@ describe("staged flip (default 10%)", () => {
     expect(decide(move(s, -22), "staged_flip", NO_EXITS).do).toBe("flip");
   });
 
+  it("second flip moves only the newly converted bins, never the asks of the first flip (ETHCH, 20 Dec)", () => {
+    let s = move(fresh(), -11);
+    const d1 = decide(s, "staged_flip", NO_EXITS);
+    if (d1.do !== "flip") throw new Error();
+    s = applyFlip(s, d1); // asks now from -10 upward
+    const asks = s.bins.filter((b) => b.id > -11 && b.x > 0).map((b) => ({ ...b }));
+    const down = move(s, -22);
+    const d2 = decide(down, "staged_flip", NO_EXITS);
+    if (d2.do !== "flip") throw new Error();
+    expect(d2.withdraw.to).toBeLessThanOrEqual(-11); // nothing above the last flip level
+    expect(d2.withdraw.from).toBeGreaterThan(-22);
+    const after = applyFlip(down, d2);
+    // the first flip's asks stay exactly where they were
+    for (const a of asks) expect(after.bins.find((b) => b.id === a.id)).toMatchObject({ x: a.x });
+  });
+
   it("a rebound after the flip sells the token above the bottom", () => {
     let s = move(fresh(), -11);
     const d = decide(s, "staged_flip", NO_EXITS);

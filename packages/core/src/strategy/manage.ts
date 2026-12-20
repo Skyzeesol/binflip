@@ -265,8 +265,10 @@ export function decide(s: ManagedPosition, mode: ManagementMode, rawExits: ExitR
     const ref = s.lastFlipActiveId ?? s.entryActiveId;
     const needed = binsForDrop(flip.thresholdBps, s.binStep);
     if (ref - s.activeId >= needed) {
-      // Token-only bins are the ones the price fell through: strictly above the active bin.
-      const tokenBins = s.bins.filter((b) => b.id > s.activeId && b.x > 0 && b.y === 0);
+      // Only the bins the price fell through since the reference (entry / last flip): they were SOL and are token now.
+      // Bins above the reference are the asks an earlier flip placed there; moving them down again would sell the
+      // same tokens ever lower and squeeze the whole position against the price (seen live: ETHCH, 20 Dec).
+      const tokenBins = s.bins.filter((b) => b.id > s.activeId && b.id <= ref && b.x > 0 && b.y === 0);
       if (tokenBins.length && tokenValue(tokenBins, s) >= flip.minFlipLamports) return flipDecision("staged", s, tokenBins, flip, ref, pnl, valueY);
     }
   }
