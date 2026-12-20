@@ -4,7 +4,7 @@ import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { Queue } from "bullmq";
 import { PublicKey } from "@solana/web3.js";
-import { NOTIFICATION_KINDS, QUEUES, SWAPBACK_MAX_ATTEMPTS, DlmmTxBuilder, createConnection, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type SwapBackJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
+import { NOTIFICATION_KINDS, QUEUES, DlmmTxBuilder, createConnection, flipParamsFrom, TokenInfoClient, WSOL_MINT, type Config, type ManagementJob, type TokenInfo, type WithdrawJob } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 import bs58 from "bs58";
 import { history, monthStats, positionMetrics, rangeVsPrice, summarize, type Group, accountTotals, chainSummary, rowLedger } from "./portfolioMath.js";
@@ -41,7 +41,6 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
   const management = new Queue<ManagementJob>(QUEUES.MANAGEMENT, conn);
   const account = new Queue<WithdrawJob>(QUEUES.ACCOUNT, conn);
   const notifications = new Queue(QUEUES.NOTIFICATIONS, conn);
-  const swapback = new Queue<SwapBackJob>(QUEUES.SWAPBACK, conn);
 
   async function tokenMap(mints: string[]): Promise<Map<string, TokenInfo>> {
     // One batched lookup (Jupiter, then DexScreener): hundreds of parallel
@@ -752,44 +751,6 @@ export function registerPortfolio(app: FastifyInstance<any, any, any, any>, db: 
     const lamports = body.amountSol === "max" ? "max" : String(Math.round(body.amountSol * 1e9));
     await account.add("withdraw", { userId: req.userId!, lamports, requestId }, { jobId: `withdraw_${requestId}`, attempts: 1, removeOnComplete: { age: 86_400 } });
     return { ok: true, to: config.SWEEP_TO_ADDRESS };
-  });
-
-  /**
-   * Sell a token left in the agent wallet to SOL (all of it): same swap-back queue as exits (Jupiter, then the
-   * DLMM pool we last LP'd in with this token), retried until sold. The executor holds the key.
-   */
-  app.post("/v1/account/tokens/sell", async (req, reply) => {
-    const { mint } = z.object({ mint: z.string().min(32).max(44) }).parse(req.body);
-    if (mint === WSOL_MINT) return reply.code(400).send({ error: "SOL satılmaz" });
-    if (config.mode !== "live") return reply.code(400).send({ error: "deneme modunda bot cüzdanı yok" });
-    const w = await liveWallet(req.userId!);
-    if (!w) return reply.code(400).send({ error: "bot cüzdanı yok" });
-    const open = await db
-      .select({ id: schema.txs.id })
-      .from(schema.txs)
-      .where(and(eq(schema.txs.userId, req.userId!), eq(schema.txs.kind, "swap"), inArray(schema.txs.status, ["planned", "submitted"]), sql`${schema.txs.plan}->>'mint' = ${mint}`))
-      .limit(1);
-    if (open.length) return reply.code(409).send({ error: "bu token için satış zaten sürüyor" });
-    const [pos] = await db
-      .select({ pool: schema.positions.pool })
-      .from(schema.positions)
-      .where(and(eq(schema.positions.userId, req.userId!), eq(schema.positions.protocol, "dlmm"), eq(schema.positions.dryRun, false), sql`(${schema.positions.mintX} = ${mint} or ${schema.positions.mintY} = ${mint})`))
-      .orderBy(desc(schema.positions.createdAt))
-      .limit(1);
-    const key = `sell_${randomUUID()}`;
-    // Upper bound only: the executor sells min(amount, wallet balance), i.e. everything in the wallet.
-    const amount = (2n ** 64n - 1n).toString();
-    const [row] = await db
-      .insert(schema.txs)
-      .values({ userId: req.userId!, positionId: null, idempotencyKey: `swap_${key}`, kind: "swap", status: "planned", reason: "manual_token_sell", dryRun: false, plan: { mint, pool: pos?.pool ?? "" } as never })
-      .returning({ id: schema.txs.id });
-    const info = await tokens.get(mint).catch(() => null);
-    await swapback.add(
-      "swapback",
-      { userId: req.userId!, key, leaderEventId: null, positionId: null, txId: row!.id, mint, pool: pos?.pool ?? "", amount, label: info?.symbol ?? mint.slice(0, 6) },
-      { jobId: `swap_${key}`, attempts: SWAPBACK_MAX_ATTEMPTS, backoff: { type: "custom" }, removeOnComplete: { age: 7 * 86_400 } },
-    );
-    return { ok: true };
   });
 
   /** LP Agent "Claim SOL": close empty token accounts of the agent wallet and get their rent back. */

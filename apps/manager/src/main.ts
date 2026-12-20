@@ -2,6 +2,7 @@ import { Queue } from "bullmq";
 import { SmartLpIndexer } from "./smartLp.js";
 import { syncLedgers } from "./ledgerSync.js";
 import { AdoptionGate, creationSignature } from "./adopt.js";
+import { sellStrandedTokens } from "./strandedTokens.js";
 import { Redis } from "ioredis";
 import { and, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { PublicKey } from "@solana/web3.js";
@@ -44,6 +45,7 @@ import {
   evaluateFundProtection,
   valueInY,
   type NotificationJob,
+  type SwapBackJob,
   type PoolInfo,
   type Shape,
   hybridBins,
@@ -99,6 +101,7 @@ await runService("manager", async ({ config, log }) => {
   const notifications = new Queue<NotificationJob>(QUEUES.NOTIFICATIONS, { connection });
   const management = new Queue<ManagementJob>(QUEUES.MANAGEMENT, { connection });
   opens = new Queue<OpenJob>(QUEUES.OPEN, { connection });
+  const swapback = new Queue<SwapBackJob>(QUEUES.SWAPBACK, { connection });
   // Read-only: the owner key is irrelevant for price/position reads.
   const builder = new DlmmTxBuilder(createConnection(config.SOLANA_RPC_URL), PublicKey.default);
   const dryRun = config.mode === "dry_run";
@@ -156,6 +159,8 @@ await runService("manager", async ({ config, log }) => {
     bgStops.push(background("ledger sync", 30_000, 15_000, () => syncLedgers(db, rpc, builder, log)));
     // Positions we recorded as CLOSED whose account is still on chain (rent + unclaimed fees left behind).
     bgStops.push(background("leftover check", 10 * 60_000, 60_000, () => checkLeftovers(db, builder, log, notifyFn)));
+    // Tokens of our closed positions still in the wallet: sold back to SOL automatically until sold.
+    bgStops.push(background("stranded tokens", 10 * 60_000, 3 * 60_000, () => sellStrandedTokens(db, builder, swapback, log, notifyFn)));
     // Open rows with no position of ours on chain: nothing to manage, close the record (once, with a notice).
     bgStops.push(background("unopened check", 120_000, 30_000, () => closeUnopened(db, log, notifyFn)));
     // Cleanup requests from the CLI (position:close-leftover) → the executor, which holds the key.

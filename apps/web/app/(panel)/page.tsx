@@ -337,7 +337,7 @@ function clientAttention(ov: Overview | null, acct: Account | null, open: PfPosi
       level: "warn",
       kind: "tokens",
       title: `Cüzdanda satılmamış token: ${left.map((t) => t.symbol ?? short(t.mint)).slice(0, 3).join(", ")}${left.length > 3 ? ` +${left.length - 3}` : ""}`,
-      detail: `≈ ${total.toFixed(4)} SOL. Hiçbir çıkış bunları satmıyor; hesap menüsünde token'ın yanındaki Sell ile SOL'e satabilirsin.`,
+      detail: `≈ ${total.toFixed(4)} SOL. Kapanmış pozisyonlarımızdan kalanlar 30 dk sonra otomatik satışa alınır; botun LP yapmadığı token'lara dokunulmaz.`,
       at: null,
       href: null,
     });
