@@ -668,3 +668,9 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
   - Bilinmeyen başka bir sebep çıksa da kopya saatlerce aralık dışında, yönetimsiz kalmaz.
   - 10 dk'daki `rebalance_stuck` alarmı yerinde.
 - Testler: mm 152/152, core 182/182 (gerçek iki mint'in uzantı verisiyle).
+
+## 40. Haftalık pilot raporu, 14–21 Aralık (`research/ilginc/reports/week-20261221/`)
+
+- Zincirden (Helius, sunucu oturumu): 231 açılış, hepsi bir liderle eşleşti, kopya gecikmesi medyan 2–3 sn. 228 kapanan kopyanın neti −0,1417 SOL. Bunun 0,1397'si kapanışta dönmeyen token hesabı kirası; boş hesap kapatma bu hafta +0,164 SOL geri getirdi. **Hafta ≈ başa baş (+0,005…+0,025 SOL).** İlk dönemde kopya başına ~−2,5 mSOL idi, bu hafta kira iadeleriyle ~+0,1 mSOL.
+- Kira hariç kazanan kopya 67/228, medyan ≈ 0. Kötü günler düzeltilen hatalara denk geliyor: 16 Ara ETCHY/toz zinciri, 18–19 Ara ZCAT transfer ücreti. 20 Ara kurulumundan sonra açılan 38 kopya kira hariç +0,019 SOL. Başarısız işlem oranı %4,7 (önceki dönem %7,6).
+- A ailesi rotasyonları (CG1H 16 Ara, 7df5 18 Ara, G2Bu 21 Ara) otomatik takip edildi. Kayıt aracı ve gölge servis hâlâ 6Dkp dönemi cüzdanlarında; geçiş kullanıcı onayı ister.
