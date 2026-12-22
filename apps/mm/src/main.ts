@@ -134,6 +134,7 @@ await runService("mm", async ({ config, log }) => {
       idleSec: cfg.idleExitSec || undefined,
       maxLossLamports: cfg.maxLossLamports || undefined,
       stuckCloseSec: cfg.stuckCloseMin ? cfg.stuckCloseMin * 60 : undefined,
+      scaleMaxMult: cfg.scaleMaxMult || undefined,
       closeEmptyAccountsMs: cfg.closeEmptyAccountsMin ? cfg.closeEmptyAccountsMin * 60_000 : undefined,
       stateFile: path.join(OUT_DIR, "live-state.json"),
       killFile: process.env.MM_KILL_FILE ?? path.join(OUT_DIR, "STOP"),
@@ -141,7 +142,7 @@ await runService("mm", async ({ config, log }) => {
       sellFile: process.env.MM_SELL_FILE ?? path.join(OUT_DIR, "SELL.json"),
     }, log, (kind, obj) => write(kind, obj));
     const balance = await conn.getBalance(owner);
-    log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions, maxLossSol: cfg.maxLossLamports ? Number(cfg.maxLossLamports) / 1e9 : "off", stuckCloseMin: cfg.stuckCloseMin || "off" }, "LIVE: mm will send transactions");
+    log.warn({ wallet: signer.publicKey, balanceSol: balance / 1e9, lotSol: Number(cfg.lotLamports) / 1e9, reserveSol: Number(cfg.reserveLamports) / 1e9, maxPositions: cfg.maxPositions, maxLossSol: cfg.maxLossLamports ? Number(cfg.maxLossLamports) / 1e9 : "off", stuckCloseMin: cfg.stuckCloseMin || "off", scaleMaxMult: cfg.scaleMaxMult || "off" }, "LIVE: mm will send transactions");
   }
   const binSteps = new Map<string, number>();
 
@@ -234,7 +235,7 @@ await runService("mm", async ({ config, log }) => {
         // a wallet found through the funding wallets is copied only while it opens like the engine
         const shapeOk = !discovery?.isFound(LEADER) || engineShape(ev.width, bs);
         if (!shapeOk) write("leaders", { t, kind: "open_not_engine_shape", leader: LEADER, sig: info.signature, position: ev.position, pool: ev.pool, binStep: bs, width: ev.width });
-        if (live && shapeOk && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime! });
+        if (live && shapeOk && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime!, leader: LEADER, leaderLamports: ev.amountY });
       }
     }
   }

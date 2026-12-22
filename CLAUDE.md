@@ -674,3 +674,13 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
 - Zincirden (Helius, sunucu oturumu): 231 açılış, hepsi bir liderle eşleşti, kopya gecikmesi medyan 2–3 sn. 228 kapanan kopyanın neti −0,1417 SOL. Bunun 0,1397'si kapanışta dönmeyen token hesabı kirası; boş hesap kapatma bu hafta +0,164 SOL geri getirdi. **Hafta ≈ başa baş (+0,005…+0,025 SOL).** İlk dönemde kopya başına ~−2,5 mSOL idi, bu hafta kira iadeleriyle ~+0,1 mSOL.
 - Kira hariç kazanan kopya 67/228, medyan ≈ 0. Kötü günler düzeltilen hatalara denk geliyor: 16 Ara ETCHY/toz zinciri, 18–19 Ara ZCAT transfer ücreti. 20 Ara kurulumundan sonra açılan 38 kopya kira hariç +0,019 SOL. Başarısız işlem oranı %4,7 (önceki dönem %7,6).
 - A ailesi rotasyonları (CG1H 16 Ara, 7df5 18 Ara, G2Bu 21 Ara) otomatik takip edildi. Kayıt aracı ve gölge servis hâlâ 6Dkp dönemi cüzdanlarında; geçiş kullanıcı onayı ister.
+
+## 41. Lot büyütme takibi (22 Aralık 2026, `mm/follow-scaling`, pilota kurulmadı)
+
+- Bulgu (`research/ilginc/reports/ibrahim-20261222/`): liderin Aralık kârı büyüttüğü serilerden (14–21 Ara: 92 seri +15,1 SOL, büyütmediği 911 seri −7,1); sabit lotla her cüzdanda ≈ %0. Pilotun kopyaladığı serilerde lider sabit lotla −%0,8, kopyalar +%0,06 (kira hariç). Büyütme önceden tahmin edilemiyor (Kasım'daki fee işareti Aralık'ta yok), ama takip edilebilir.
+- `MM_SCALE_MAX_MULT` (varsayılan 0 = kapalı, 1,5–10): bir liderin pozisyonunun kopyası açıkken aynı liderin **aynı token'daki** (herhangi bir havuz, aynı havuz dahil) yeni açılışları, ilk kopyanın oranıyla (bizim lot / onun ilk SOL'ü) kopyalanır. Token grubu toplamı `çarpan × lot`'u geçmez; çeyrek lotun altındaki büyütmeler `scale_cap` ile atlanır. Büyütmeler yeni hak (slot) almaz: `MM_MAX_POSITIONS` token grubu sayar; ilk kopya kapanıp büyütme kalırsa grubun hakkını o tutar. Bakiye kontrolü her açılışta aynı.
+- Liderin mevcut pozisyona eklemeleri (add) aynalanmaz (Aralık'ta büyütmeyi başlatan hareketlerin 134'ü ek açılış, 14'ü add, 8'i taşıma).
+- Kayıtlar: `scale_up` (scaleOf, lamports, leaderLamports, groupLamports), `open`/`position_result` satırlarında pozisyonun kendi `lamports`/`lotLamports` değeri ve `scaleOf`.
+- Testler 157/157. `leader_vs_copy.py` artık "m lota kadar takip" tahminini de yazıyor (kaba: getiri sermaye payıyla orantılı varsayılır).
+- Canlıya almak kullanıcı kararı; 0,1 lot, 3 hak ve 3× ile en fazla ~0,9 SOL + kira bağlanabilir.
+

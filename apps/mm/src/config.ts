@@ -42,6 +42,8 @@ export interface MmConfig {
   leadersMax: number;
   /** Live loss limit (LiveOptions.maxLossLamports); 0 = off. */
   maxLossLamports: bigint;
+  /** Follow the leader's lot scaling up to this many lots per token (LiveOptions.scaleMaxMult); 0 = off. */
+  scaleMaxMult: number;
   /** How long the leader feed waits for a copy's close before reading on (the close goes on). */
   closeWaitMs: number;
   /** A copy that cannot be moved for this many minutes is closed (LiveOptions.stuckCloseSec); 0 = off. */
@@ -132,6 +134,13 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     maxLossLamports: env.MM_MAX_LOSS_SOL === "0" ? 0n : sol("MM_MAX_LOSS_SOL", 0, 0.01, 1000),
     closeWaitMs: int("MM_CLOSE_WAIT_MS", 15_000, 0, 300_000),
     stuckCloseMin: int("MM_STUCK_CLOSE_MIN", 20, 0, 1440),
+    scaleMaxMult: (() => {
+      const raw = env.MM_SCALE_MAX_MULT;
+      if (raw === undefined || raw === "" || raw === "0") return 0;
+      const v = Number(raw);
+      if (!Number.isFinite(v) || v < 1.5 || v > 10) { errors.push(`MM_SCALE_MAX_MULT=${JSON.stringify(raw)}: expected 0 (off) or a number in [1.5, 10]`); return 0; }
+      return v;
+    })(),
   };
   if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);

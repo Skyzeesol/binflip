@@ -20,7 +20,7 @@ const TOKEN = "TokenMint1111111111111111111111111111111111";
 type Wallet = { tokens: bigint; balanceReadFailures: number };
 /** Shared "chain clock": block height, advanced by tests to expire blockhashes. */
 type Clock = { height: number };
-function setup(o: { maxPositions?: number; balanceSol?: number; dir?: string; chain?: Set<string>; mintX?: string; wallet?: Wallet; clock?: Clock; sigStatus?: Map<string, "confirmed" | "failed" | "unknown" | "processed">; tokenMoves?: Map<string, bigint> } = {}) {
+function setup(o: { maxPositions?: number; balanceSol?: number; dir?: string; chain?: Set<string>; mintX?: string; wallet?: Wallet; clock?: Clock; sigStatus?: Map<string, "confirmed" | "failed" | "unknown" | "processed">; tokenMoves?: Map<string, bigint>; scaleMaxMult?: number; onePerPool?: boolean } = {}) {
   const clock = o.clock ?? { height: 1000 };
   const LAST_VALID = () => clock.height + 150;
   const wallet = o.wallet ?? { tokens: 0n, balanceReadFailures: 0 }; // shared across "restarts" like the chain
@@ -33,7 +33,7 @@ function setup(o: { maxPositions?: number; balanceSol?: number; dir?: string; ch
   let removeMode: "ok" | "hang" | "land_then_throw" | "first_never_lands" | "lost_pending" = "ok";
   let rebalanceMode: "ok" | "lost" = "ok";
   let removeSends = 0;
-  const calls = { poolInfo: 0, open: 0, send: 0, remove: 0, broadcast: 0, sell: 0, poolSwap: 0, sold: [] as bigint[], rebalance: 0 };
+  const calls = { poolInfo: 0, open: 0, send: 0, remove: 0, broadcast: 0, sell: 0, poolSwap: 0, sold: [] as bigint[], rebalance: 0, amounts: [] as bigint[] };
   let poolRoute = false;
   let jupiterMode: "ok" | "land_then_throw" | "land_unseen" = "ok";
   let opensLanded = 0;
@@ -57,7 +57,7 @@ function setup(o: { maxPositions?: number; balanceSol?: number; dir?: string; ch
       if (hold.poolInfo) { const g = gate(); gates.poolInfo.push(g); await g.p; }
       return { solIsY: true, binStep: 100, activeBinId: 0, mintX: o.mintX ?? "So11111111111111111111111111111111111111112" };
     },
-    async open() { calls.open++; return { txs: [{}], extraSigners: new Map(), position: posAddr(calls.open) }; },
+    async open(r: { amountSol: bigint }) { calls.open++; calls.amounts.push(r.amountSol); return { txs: [{}], extraSigners: new Map(), position: posAddr(calls.open) }; },
     async simulateWithdraw() { return { x: 0n, y: 100_000_000n }; },
     async positionBins() { throw new Error("not modelled in this fake"); }, // chain range unknown: state kept
     async rebalanceOne() { calls.rebalance++; return { txs: [{ rebalance: true }], extraSigners: new Map() }; },
@@ -145,6 +145,7 @@ function setup(o: { maxPositions?: number; balanceSol?: number; dir?: string; ch
   const mm = new LiveMm(builder as never, sender as never, new PublicKey("11111111111111111111111111111111"), {
     lotLamports: 100_000_000n, maxPositions: o.maxPositions ?? 3, reserveLamports: 150_000_000n, slippageBins: 0,
     priorityMicroLamports: 0, settleEveryMs: 0, stateFile: path.join(dir, "state.json"), killFile: path.join(dir, "STOP"), closeAllFile: path.join(dir, "CLOSE_ALL"),
+    scaleMaxMult: o.scaleMaxMult, onePerPool: o.onePerPool,
   }, log as never, (kind, obj) => records.push({ _file: kind, ...obj }));
   // no network: Jupiter replaced by a fake
   (mm as unknown as { jupiter: unknown }).jupiter = {
@@ -619,5 +620,59 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     await tick(); await tick();
     expect(s.calls.rebalance).toBe(2);
     expect(kinds(s.records).at(-1)).toBe("rebalance");
+  });
+});
+
+describe("LiveMm: following the leader's lot scaling (MM_SCALE_MAX_MULT)", () => {
+  const A = "LeaderA", B = "LeaderB";
+  const SOL = (x: number) => BigInt(Math.round(x * 1e9));
+  const open = (s: ReturnType<typeof setup>, lp: string, pool: string, leader: string, sol: number) => s.mm.onLeaderOpen({ leaderPosition: lp, pool, t: 0, leader, leaderLamports: SOL(sol) });
+
+  it("off by default: the leader's second position in the token needs its own slot", async () => {
+    const s = setup({ maxPositions: 1, mintX: TOKEN });
+    await open(s, "A1", "P", A, 1);
+    await open(s, "A2", "Q", A, 2);
+    expect(kinds(s.records)).toEqual(["open", "open_skipped:max_positions"]);
+    expect(s.calls.amounts).toEqual([SOL(0.1)]);
+  });
+
+  it("copies the leader's next opens in the same token at the first copy's ratio, without a new slot, up to the cap", async () => {
+    const s = setup({ maxPositions: 1, mintX: TOKEN, scaleMaxMult: 3, onePerPool: true });
+    await open(s, "A1", "P", A, 1); // first copy: 0.1 for his 1 SOL
+    await open(s, "A2", "P", A, 2); // same pool too: a scale-up is not a "same_pool" skip
+    await open(s, "A3", "Q", A, 7); // wants 0.7, the group holds 0.3 of its 0.3 cap
+    expect(kinds(s.records)).toEqual(["open", "scale_up", "open", "open_skipped:scale_cap"]);
+    expect(s.calls.amounts).toEqual([SOL(0.1), SOL(0.2)]);
+    expect(s.records.find((r) => r.kind === "scale_up")).toMatchObject({ leaderPosition: "A2", scaleOf: "A1", lamports: SOL(0.2).toString(), groupLamports: SOL(0.1).toString() });
+    expect(s.records.filter((r) => r.kind === "open").map((r) => r.lamports)).toEqual([SOL(0.1).toString(), SOL(0.2).toString()]);
+  });
+
+  it("another leader's open in the same token is not a scale-up", async () => {
+    const s = setup({ maxPositions: 1, mintX: TOKEN, scaleMaxMult: 3 });
+    await open(s, "A1", "P", A, 1);
+    await open(s, "B1", "Q", B, 1);
+    expect(kinds(s.records)).toEqual(["open", "open_skipped:max_positions"]);
+  });
+
+  it("a scale-up left alone after the first copy closed still holds the group's slot", async () => {
+    const s = setup({ maxPositions: 1, scaleMaxMult: 3 });
+    await open(s, "A1", "P", A, 1);
+    await open(s, "A2", "Q", A, 1);
+    await s.mm.onLeaderClose("A1");
+    expect(s.mm.openCount).toBe(1);
+    await open(s, "B1", "R", B, 1);
+    expect(kinds(s.records).at(-1)).toBe("open_skipped:max_positions");
+    await open(s, "A3", "R", A, 1); // still the same group: allowed
+    expect(kinds(s.records).at(-2)).toBe("scale_up");
+  });
+
+  it("scaleAmount: ratio from the first copy, clipped to the cap, under a quarter lot skipped", () => {
+    const lot = SOL(0.1);
+    const first = { lamports: SOL(0.1), leaderLamports: SOL(2), openedAt: 1 };
+    expect(LiveMm.scaleAmount([first], SOL(7), lot, 5)).toEqual({ amount: SOL(0.35) });
+    expect(LiveMm.scaleAmount([first], SOL(20), lot, 5)).toEqual({ amount: SOL(0.4) }); // cap 0.5 − 0.1 held
+    expect(LiveMm.scaleAmount([first, { lamports: SOL(0.38), leaderLamports: SOL(7.6), scaleOf: "x", openedAt: 2 }], SOL(1), lot, 5)).toMatchObject({ skip: "scale_cap" }); // 0.02 left
+    expect(LiveMm.scaleAmount([first], SOL(0.4), lot, 5)).toMatchObject({ skip: "scale_cap" }); // 0.02 wanted
+    expect(LiveMm.scaleAmount([{ lamports: SOL(0.1), openedAt: 1 }], SOL(1), lot, 5)).toMatchObject({ skip: "scale_no_ratio" }); // older state: unknown ratio
   });
 });

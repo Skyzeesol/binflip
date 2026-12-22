@@ -76,6 +76,24 @@ def table(title, groups):
             100 * sum(1 for e in es if e["pnl"] > 0) / len(es), holds[len(holds) // 2]))
 
 
+def capped(eps, cp):
+    """Following his scaling up to m lots (MM_SCALE_MAX_MULT): pnl x min(peak, m x first) / peak per episode,
+    i.e. the same return on a capped share of his peak capital. Rough: his return is not uniform over the
+    episode (later lots enter at other prices), and his adds are counted although the pilot mirrors only
+    extra opens. SOL-X episodes left out (the pilot cannot copy them)."""
+    def est(es, m):
+        lots = sum(e["first"] for e in es)
+        cap = sum(e["pnl"] * min(e["peak"], m * e["first"]) / max(e["peak"], e["first"]) for e in es)
+        capital = sum(min(e["peak"], m * e["first"]) for e in es)
+        return cap, 100 * cap / lots if lots else 0, 100 * cap / capital if capital else 0
+    print("\nfollowing his scaling up to m lots (estimate; SOL is Y only)")
+    print("  %-26s %5s %10s %10s %12s" % ("", "m", "pnl SOL", "per lot%", "per SOL in%"))
+    for name, es in (("all, SOL is Y", [e for e in eps if not e["sol_x"]]), ("copied by the pilot", cp)):
+        for m in (1, 2, 3, 5, 1e9):
+            cap, per_lot, per_sol = est(es, m)
+            print("  %-26s %5s %+10.2f %+9.2f%% %+11.2f%%" % (name, "all" if m > 100 else m, cap, per_lot, per_sol))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", required=True)
@@ -115,6 +133,7 @@ def main():
         print("\ncopied episodes: leader fixed-lot %+.2f%% per lot vs our copies (ex rent) %+.2f%% per SOL in (%d episodes, %d copies)"
               % (100 * lead, 100 * us, len(cp), sum(1 for e in cp for p in e["positions"] if p in ours)))
         table("copied, by lot tier", [(t, [e for e in cp if tier(e["first"]) == t]) for t in ("1 SOL", "2 SOL", "7 SOL", "other")])
+    capped(eps, cp)
     top = sorted(eps, key=lambda e: -e["pnl"])[:10]
     print("\ntop 10 episodes by leader cash pnl:")
     for e in top:

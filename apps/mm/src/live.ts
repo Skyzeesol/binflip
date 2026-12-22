@@ -74,6 +74,15 @@ export interface LiveOptions {
    * unmanaged, for hours whatever the cause (pilot: ETCHY 16 Dec, ZCAT 18 Dec, a 1 % fee token 20 Dec).
    */
   stuckCloseSec?: number;
+  /**
+   * Follow the leader's lot scaling (0/unset = off). While we hold a copy of a leader's position in a
+   * token, that leader's NEXT opens in the same token (any pool) are copied at the same ratio as the
+   * first one (our lot / his first lot), up to this many lots in the token in total, and do not take
+   * a new slot (maxPositions counts tokens, not positions). The leader's adds to an existing position
+   * are not mirrored (December, first act that raised the lot: extra open 134, add 14, move 8). Research: research/ilginc/topups.py,
+   * reports/ibrahim-20261222 (his December profit came from these episodes; a fixed lot ≈ 0).
+   */
+  scaleMaxMult?: number;
 }
 
 interface OurPosition {
@@ -110,6 +119,12 @@ interface OurPosition {
   openSigs?: string[];
   /** Signatures of our moves that landed with an error: they paid fees (for the result). */
   failedSigs?: string[];
+  /** Leader wallet, our SOL in, the leader's SOL in (scaling, LiveOptions.scaleMaxMult; older state files: none). */
+  leader?: string;
+  lamports?: string;
+  leaderLamports?: string;
+  /** Set on a scale-up copy: the leader position of the first copy in the token (it holds the slot). */
+  scaleOf?: string;
 }
 
 /**
@@ -149,6 +164,8 @@ interface PendingSale {
   failedSigs?: string[];
   openedAt?: number;
   saleSigs?: string[];
+  lamports?: string;
+  scaleOf?: string;
 }
 
 /**
@@ -171,6 +188,8 @@ interface PendingResult {
   moves: number;
   tries: number;
   nextAt: number;
+  lamports?: string;
+  scaleOf?: string;
 }
 
 /** What one copy did to the wallet, read from its confirmed transactions (fee payer = us, index 0). */
@@ -269,6 +288,24 @@ interface OpeningRecord extends OurPosition {
   spend?: string;
 }
 
+
+/** An open being prepared (memory only). leader/mint/lamports are set once the copy's group is decided. */
+interface PendingOpen {
+  closeRequested: boolean;
+  reason?: string;
+  sent: boolean;
+  pool: string;
+  leader?: string;
+  mint?: string;
+  lamports?: bigint;
+  leaderLamports?: bigint;
+  scaleOf?: string;
+  /** true until the group is decided: counts as a slot meanwhile (conservative). */
+  undecided?: boolean;
+}
+
+/** A copy that belongs to a token group (scaling): what decides the next scale-up. */
+interface GroupMember { key: string; leaderPosition: string; leader?: string; mint?: string; lamports: bigint; leaderLamports?: bigint; scaleOf?: string; openedAt: number }
 
 export class LiveMm {
   private readonly ours = new Map<string, OurPosition>(); // by leader position
@@ -416,7 +453,7 @@ export class LiveMm {
    * signal for the same leader position is dropped. `closeRequested` records a leader close that
    * arrives while our open is still in flight: before sending we cancel, after it lands we close.
    */
-  private readonly pending = new Map<string, { closeRequested: boolean; reason?: string; sent: boolean; pool: string }>();
+  private readonly pending = new Map<string, PendingOpen>();
 
   /**
    * Pools we hold, are opening or are preparing to open. İlginç's operator runs two wallets that
@@ -424,11 +461,65 @@ export class LiveMm {
    * not put two of our positions in one pool (twice the risk in one token, two engines moving
    * liquidity in the same bins).
    */
-  private poolTaken(pool: string): boolean {
-    for (const p of this.ours.values()) if (p.pool === pool) return true;
-    for (const o of this.opening.values()) if (o.pool === pool) return true;
-    for (const s of this.pending.values()) if (s.pool === pool) return true;
+  private poolTaken(pool: string, except?: string): boolean {
+    for (const [k, p] of this.ours) if (k !== except && p.pool === pool) return true;
+    for (const [k, o] of this.opening) if (k !== except && o.pool === pool) return true;
+    for (const [k, s] of this.pending) if (k !== except && s.pool === pool) return true;
     return false;
+  }
+
+  /**
+   * Slots in use: copies that are not scale-ups (a token group holds one slot), plus opens whose group
+   * is not decided yet. Without scaling every copy counts, as before.
+   */
+  private slotsUsed(except?: string): number {
+    // a scale-up whose first copy is gone holds the group's slot itself (one per group)
+    const held = (k: string) => this.ours.has(k) || this.opening.has(k) || this.pending.has(k);
+    const keys = new Set<string>();
+    const add = (k: string, scaleOf?: string) => { if (k !== except) keys.add(scaleOf && held(scaleOf) ? scaleOf : scaleOf ?? k); };
+    for (const [k, p] of this.ours) add(k, p.scaleOf);
+    for (const [k, o] of this.opening) add(k, o.scaleOf);
+    for (const [k, x] of this.pending) add(k, x.scaleOf);
+    keys.delete(except ?? "");
+    return keys.size;
+  }
+
+  /** Our copies (held, opening, prepared with a decided group) of `leader`'s positions in `mint`. */
+  private groupMembers(leader: string, mint: string, except: string): GroupMember[] {
+    const out: GroupMember[] = [];
+    const lot = this.opts.lotLamports;
+    const big = (v: string | undefined) => (v === undefined ? undefined : BigInt(v));
+    for (const [k, p] of [...this.ours, ...this.opening]) {
+      if (k === except || p.leader !== leader || p.mintX !== mint) continue;
+      out.push({ key: k, leaderPosition: p.leaderPosition, leader: p.leader, mint: p.mintX, lamports: big(p.lamports) ?? lot, leaderLamports: big(p.leaderLamports), scaleOf: p.scaleOf, openedAt: p.openedAt });
+    }
+    for (const [k, s] of this.pending) {
+      if (k === except || s.undecided || s.leader !== leader || s.mint !== mint) continue;
+      out.push({ key: k, leaderPosition: k, leader, mint, lamports: s.lamports ?? lot, leaderLamports: s.leaderLamports, scaleOf: s.scaleOf, openedAt: Number.MAX_SAFE_INTEGER });
+    }
+    return out;
+  }
+
+  private hasCopyOf(leader: string): boolean {
+    for (const p of [...this.ours.values(), ...this.opening.values()]) if (p.leader === leader) return true;
+    for (const s of this.pending.values()) if (s.leader === leader) return true;
+    return false;
+  }
+
+  /**
+   * Size of a scale-up: the leader's SOL in × the group's ratio (our SOL / his SOL of the first copy,
+   * or of the earliest member if the first one is gone), clipped so the group stays within
+   * scaleMaxMult lots. Under a quarter lot it is not worth the fees: skipped.
+   */
+  static scaleAmount(members: Array<Pick<GroupMember, "lamports" | "leaderLamports" | "scaleOf" | "openedAt">>, leaderLamports: bigint, lot: bigint, maxMult: number): { amount: bigint } | { skip: string; extra: Record<string, unknown> } {
+    const ref = members.filter((m) => m.leaderLamports && m.leaderLamports > 0n).sort((a, b) => Number(!!a.scaleOf) - Number(!!b.scaleOf) || a.openedAt - b.openedAt)[0];
+    if (!ref) return { skip: "scale_no_ratio", extra: {} };
+    const cap = (lot * BigInt(Math.round(maxMult * 1000))) / 1000n;
+    const held = members.reduce((a, m) => a + m.lamports, 0n);
+    const want = (leaderLamports * ref.lamports) / ref.leaderLamports!;
+    const amount = want < cap - held ? want : cap - held;
+    if (amount < lot / 4n) return { skip: "scale_cap", extra: { want: want.toString(), held: held.toString(), cap: cap.toString() } };
+    return { amount };
   }
 
   get pendingCount(): number {
@@ -444,15 +535,23 @@ export class LiveMm {
     return fs.existsSync(this.opts.killFile) || fs.existsSync(this.opts.closeAllFile);
   }
 
-  async onLeaderOpen(e: { leaderPosition: string; pool: string; t: number }): Promise<void> {
+  async onLeaderOpen(e: { leaderPosition: string; pool: string; t: number; leader?: string; leaderLamports?: bigint }): Promise<void> {
     if (this.ours.has(e.leaderPosition) || this.pending.has(e.leaderPosition) || this.opening.has(e.leaderPosition)) return; // duplicate
-    const skip = (reason: string, extra: Record<string, unknown> = {}) => this.record("live", { ...e, kind: "open_skipped", reason, ...extra });
+    const { leaderLamports: _ll, ...shown } = e;
+    const skip = (reason: string, extra: Record<string, unknown> = {}) => this.record("live", { ...shown, kind: "open_skipped", reason, ...extra });
     if (this.stopped()) return skip("kill_file");
     const stale = this.opts.stale?.();
     if (stale) return skip("stale_data", { why: stale });
-    if (this.ours.size + this.inFlight() >= this.opts.maxPositions) return skip("max_positions");
-    if (this.opts.onePerPool && this.poolTaken(e.pool)) return skip("same_pool");
-    const slot = { closeRequested: false, sent: false, pool: e.pool } as { closeRequested: boolean; reason?: string; sent: boolean; pool: string };
+    // Scaling: a leader's open may be a scale-up of a token we hold, which needs no slot. That is known
+    // only after the pool read, so slots and pools are checked after it; with no copy of this leader at
+    // all it cannot be a scale-up and the cheap early checks apply as before.
+    const scaling = (this.opts.scaleMaxMult ?? 0) > 1 && !!e.leader && (e.leaderLamports ?? 0n) > 0n;
+    const maybeScale = scaling && this.hasCopyOf(e.leader!);
+    if (!maybeScale) {
+      if (this.slotsUsed() >= this.opts.maxPositions) return skip("max_positions");
+      if (this.opts.onePerPool && this.poolTaken(e.pool)) return skip("same_pool");
+    }
+    const slot: PendingOpen = { closeRequested: false, sent: false, pool: e.pool, leader: e.leader, leaderLamports: e.leaderLamports, undecided: true };
     this.pending.set(e.leaderPosition, slot); // reservation: from here on every exit path must release it
     try {
       const info = await withTimeout(this.builder.poolInfo(e.pool), PREP_TIMEOUT_MS, "pool read");
@@ -461,8 +560,27 @@ export class LiveMm {
       if (w > 70) return skip("too_wide", { width: w });
       if (slot.closeRequested) return skip("leader_closed_before_open");
 
+      // Decide the copy's group in one synchronous step (concurrent opens of one token see each other).
+      let amount = this.opts.lotLamports;
+      const members = scaling ? this.groupMembers(e.leader!, info.mintX, e.leaderPosition) : [];
+      if (members.length) {
+        const sz = LiveMm.scaleAmount(members, e.leaderLamports!, this.opts.lotLamports, this.opts.scaleMaxMult!);
+        if ("skip" in sz) return skip(sz.skip, { mint: info.mintX, ...sz.extra });
+        amount = sz.amount;
+        const ref = members.find((m) => !m.scaleOf) ?? members[0]!;
+        slot.scaleOf = ref.scaleOf ?? ref.leaderPosition;
+      } else if (maybeScale) {
+        // not a scale-up after all: the slot and pool checks that were deferred
+        if (this.slotsUsed(e.leaderPosition) >= this.opts.maxPositions) return skip("max_positions");
+        if (this.opts.onePerPool && this.poolTaken(e.pool, e.leaderPosition)) return skip("same_pool");
+      }
+      slot.mint = info.mintX;
+      slot.lamports = amount;
+      slot.undecided = false;
+      if (slot.scaleOf) this.record("live", { ...shown, kind: "scale_up", scaleOf: slot.scaleOf, mint: info.mintX, lamports: amount.toString(), leaderLamports: e.leaderLamports!.toString(), groupLamports: members.reduce((a, m) => a + m.lamports, 0n).toString() });
+
       const planned = mmPlace("sol", info.activeBinId, info.binStep);
-      const built = await withTimeout(this.builder.open({ pool: e.pool, lowerBinId: planned.lower, upperBinId: planned.upper, amountSol: this.opts.lotLamports, strategy: "spot", slippagePct: 1 }), PREP_TIMEOUT_MS, "open build");
+      const built = await withTimeout(this.builder.open({ pool: e.pool, lowerBinId: planned.lower, upperBinId: planned.upper, amountSol: amount, strategy: "spot", slippagePct: 1 }), PREP_TIMEOUT_MS, "open build");
       // The range the SDK actually built for (it clips a SOL-only range to the active bin it sees).
       const range: MmRange = { ...planned, ...(built.range ?? {}) };
       if (range.lower > range.upper) return skip("range_clipped_away", { planned, built: built.range });
@@ -479,7 +597,10 @@ export class LiveMm {
       if (slot.closeRequested) return skip("leader_closed_before_open");
       if (this.stopped()) return skip("kill_file_before_send");
       const now = Math.floor(Date.now() / 1000);
-      const rec: OpeningRecord = { leaderPosition: e.leaderPosition, pool: e.pool, position: built.position!, mintX: info.mintX, binStep: info.binStep, range, openedAt: now, lastMoveAt: now, sigs: [], sentAt: now, spend: spend.toString() };
+      const rec: OpeningRecord = {
+        leaderPosition: e.leaderPosition, pool: e.pool, position: built.position!, mintX: info.mintX, binStep: info.binStep, range, openedAt: now, lastMoveAt: now, sigs: [], sentAt: now, spend: spend.toString(),
+        leader: e.leader, lamports: amount.toString(), leaderLamports: e.leaderLamports?.toString(), scaleOf: slot.scaleOf,
+      };
       this.opening.set(e.leaderPosition, rec);
       this.save(); // position address persisted before the first broadcast
       slot.sent = true;
@@ -523,7 +644,7 @@ export class LiveMm {
     let sum = 0n;
     for (const v of this.reservations.values()) sum += v;
     // opens restored from the state file: their persisted simulated spend (older files: the lot)
-    for (const [k, o] of this.opening) if (!this.reservations.has(k)) sum += o.spend !== undefined ? BigInt(o.spend) : this.opts.lotLamports;
+    for (const [k, o] of this.opening) if (!this.reservations.has(k)) sum += o.spend !== undefined ? BigInt(o.spend) : o.lamports !== undefined ? BigInt(o.lamports) : this.opts.lotLamports;
     return sum;
   }
 
@@ -548,7 +669,7 @@ export class LiveMm {
       this.ours.set(rec.leaderPosition, p);
       this.save();
       await this.syncRange(p, "open");
-      this.record("live", { t: now, kind: justSent ? "open" : "open_recovered", ...p, lamports: this.opts.lotLamports.toString(), sigs: sigs.map((x) => x.sig) });
+      this.record("live", { t: now, kind: justSent ? "open" : "open_recovered", ...p, lamports: p.lamports ?? this.opts.lotLamports.toString(), sigs: sigs.map((x) => x.sig) });
       this.log.info({ pool: p.pool, position: p.position, range: p.range, recovered: !justSent }, "live: opened");
       if (p.closeRequested) await this.close(p, p.closeReason ?? "leader_closed");
       return "adopted";
@@ -982,8 +1103,8 @@ export class LiveMm {
     const t = Math.floor(Date.now() / 1000);
     const done = async (kind: string, sigs: string[]) => {
       // One atomic save: the position (with its close intent) goes, the owed sale comes.
-      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0", openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt, saleSigs: [] });
-      else this.queueResult({ leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, closeSigs: p.closeSigs ?? [], moveSigs: p.moveSigs, openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt }, t, 0n, p.closeSigs?.length ? undefined : "closed_outside_bot");
+      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0", openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt, saleSigs: [], lamports: p.lamports, scaleOf: p.scaleOf });
+      else this.queueResult({ leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, closeSigs: p.closeSigs ?? [], moveSigs: p.moveSigs, openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt, lamports: p.lamports, scaleOf: p.scaleOf }, t, 0n, p.closeSigs?.length ? undefined : "closed_outside_bot");
       this.ours.delete(p.leaderPosition); // the only place a close intent is cleared
       this.save();
       this.record("live", { t, kind, reason, position: p.position, pool: p.pool, sigs });
@@ -1016,7 +1137,7 @@ export class LiveMm {
   // ── results ───────────────────────────────────────────────────────────────────
   /** Called in the same save that ends a copy's sale (or its close, when there is nothing to sell). */
   private queueResult(
-    x: { leaderPosition: string; position: string; pool: string; mintX: string; closeSigs: SentSig[]; moveSigs?: string[]; openSigs?: string[]; failedSigs?: string[]; openedAt?: number; saleSigs?: string[] },
+    x: { leaderPosition: string; position: string; pool: string; mintX: string; closeSigs: SentSig[]; moveSigs?: string[]; openSigs?: string[]; failedSigs?: string[]; openedAt?: number; saleSigs?: string[]; lamports?: string; scaleOf?: string },
     closedAt: number,
     unsold: bigint,
     why?: string,
@@ -1026,6 +1147,7 @@ export class LiveMm {
     this.results.set(x.position, {
       position: x.position, leaderPosition: x.leaderPosition, pool: x.pool, mintX: x.mintX, openedAt: x.openedAt, closedAt,
       complete: reason === undefined, why: reason, sigs, unsold: unsold.toString(), moves: x.moveSigs?.length ?? 0, tries: 0, nextAt: 0,
+      lamports: x.lamports, scaleOf: x.scaleOf,
     });
   }
 
@@ -1084,7 +1206,7 @@ export class LiveMm {
         this.record("live", {
           t: now, kind: "position_result", complete: r.complete, why: r.why, position: r.position, leaderPosition: r.leaderPosition, pool: r.pool, mint: r.mintX,
           openedAt: r.openedAt ?? null, closedAt: r.closedAt, holdSec: r.openedAt !== undefined ? r.closedAt - r.openedAt : null, moves: r.moves,
-          lotLamports: this.opts.lotLamports.toString(), netLamports: res.netLamports.toString(), netExRentLamports: exRent.toString(),
+          lotLamports: r.lamports ?? this.opts.lotLamports.toString(), scaleOf: r.scaleOf, netLamports: res.netLamports.toString(), netExRentLamports: exRent.toString(),
           rentHeldLamports: res.rentHeldLamports.toString(), feeLamports: res.feeLamports.toString(), txs: r.sigs.length, read: res.read, missing: res.missing, unsold: r.unsold,
           realizedLamports: this.realized.lamports.toString(), sinceResumeLamports: (this.realized.lamports - this.realized.base).toString(),
         });
