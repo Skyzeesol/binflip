@@ -1,0 +1,20 @@
+SOL-side moves: 2135  (wrote topup_moves_9BeS.csv)
+  same        2074   97.1%
+  refill        36    1.7%   of moves where withdrawn != re-added:  59.0%
+  skim           6    0.3%   of moves where withdrawn != re-added:   9.8%
+  scale_up      13    0.6%   of moves where withdrawn != re-added:  21.3%
+  other          6    0.3%   of moves where withdrawn != re-added:   9.8%
+  fresh SOL above the lot in moves: 0.11 SOL; refills: 0.89 SOL; adds (outside moves): 1735.06 SOL in 382 txs
+
+Closed episodes in the archive span: 226
+ by Ibrahim's peak-capital rule (2w):
+  peak >= 2x first lot                                    31 ep  pnl    +0.24 SOL  per first lot   +0.5%  win 48.4%
+  peak 1.2-2x                                              9 ep  pnl    +0.10 SOL  per first lot   +0.3%  win 33.3%
+  peak < 1.2x                                            186 ep  pnl    -4.39 SOL  per first lot   -0.7%  win 29.0%
+ by peak-capital rise minus refills (real scale-up):
+  above-lot >= 1x first lot (real scale-up)               31 ep  pnl    +0.24 SOL  per first lot   +0.5%  win 48.4%
+  above-lot 0.2-1x                                         8 ep  pnl    +0.15 SOL  per first lot   +0.5%  win 37.5%
+  above-lot < 0.2x                                       187 ep  pnl    -4.45 SOL  per first lot   -0.7%  win 28.9%
+ the cases 2w counts as scaled but are mostly refills:
+  peak >= 2x and above-lot >= 1x                          31 ep  pnl    +0.24 SOL  per first lot   +0.5%  win 48.4%
+  peak-capital rise over all episodes 169.69 SOL, of which refills 0.84 SOL

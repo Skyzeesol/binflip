@@ -1,0 +1,46 @@
+closed leader episodes since 2026-12-07T21:00:00Z: 1788 (wallets 4Xyz, 6Dkp, 7df5, 9BeS, CG1H, G2Bu)
+fixed-lot%% = pnl x first/peak over sum of first lots; per lot%% = cash pnl over sum of first lots
+
+by lot tier
+                                 n   pnl SOL fixed-lot% per lot%    win  hold min
+  1 SOL                        842    +11.75     +0.56%   +1.40%    39%        30
+  2 SOL                        207     -4.24     -1.79%   -1.03%    28%        56
+  7 SOL                        566     +6.65     +0.02%   +0.17%    35%       109
+  other                        173     -3.12     -0.60%   -0.52%    34%        89
+
+by SOL side
+                                 n   pnl SOL fixed-lot% per lot%    win  hold min
+  SOL is Y (pilot can copy)   1723    +11.94     -0.10%   +0.21%    36%        57
+  SOL is X (pilot skips)        65     -0.90     +0.05%   -0.41%    38%        58
+
+by scaling
+                                 n   pnl SOL fixed-lot% per lot%    win  hold min
+  scaled (peak >= 2 lots)      174    +24.37     +1.59%   +4.76%    57%       322
+  not scaled                  1614    -13.33     -0.26%   -0.25%    34%        56
+
+copied by the pilot or not
+                                 n   pnl SOL fixed-lot% per lot%    win  hold min
+  copied                       163     -3.50     -0.80%   -0.64%    44%        74
+  not copied, SOL is Y        1560    +15.44     -0.02%   +0.31%    35%        56
+  not copied, SOL is X          65     -0.90     +0.05%   -0.41%    38%        58
+
+copied episodes: leader fixed-lot -0.80% per lot vs our copies (ex rent) +0.06% per SOL in (163 episodes, 208 copies)
+
+copied, by lot tier
+                                 n   pnl SOL fixed-lot% per lot%    win  hold min
+  1 SOL                         76     +1.52     +0.56%   +1.99%    55%        60
+  2 SOL                         13     -2.36     -6.56%   -9.04%     0%        56
+  7 SOL                         55     -3.86     -0.83%   -1.00%    42%       196
+  other                         19     +1.20     +0.15%   +1.99%    32%        40
+
+top 10 episodes by leader cash pnl:
+  CG1H  2s9y-SOL           first  7.00 peak  15.68 pnl   +9.35 hold   1636 min 
+  6Dkp  GM8E-SOL           first  1.00 peak  14.58 pnl   +5.38 hold    894 min 
+  6Dkp  3yEa-SOL           first  2.00 peak   5.74 pnl   +2.84 hold    191 min 
+  4Xyz  63hc-SOL           first  2.00 peak   8.95 pnl   +2.81 hold     67 min 
+  6Dkp  Pren-SOL           first  7.00 peak   9.04 pnl   +2.76 hold   1992 min 
+  7df5  9pxx-SOL           first  2.77 peak   3.65 pnl   +2.14 hold    140 min 
+  4Xyz  7jHG-SOL           first  2.57 peak   7.66 pnl   +1.73 hold    758 min 
+  4Xyz  HPtB-SOL           first  2.00 peak   4.46 pnl   +1.64 hold     16 min 
+  4Xyz  7jHG-SOL           first  4.55 peak   8.95 pnl   +1.44 hold    983 min copied
+  9BeS  8Tb6-SOL           first  2.00 peak   4.28 pnl   +1.26 hold     20 min

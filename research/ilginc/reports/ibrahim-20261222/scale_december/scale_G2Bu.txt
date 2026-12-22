@@ -1,0 +1,38 @@
+episodes 95  scaled(peak-refill >= 2 lots, timed) 4  unscaled(<0.2 lot) 89
+age at first full extra lot (min): p10 0.3 p25 2.2 med 45.2 p75 66.5 p90 66.5
+how the lot was raised (first act that crossed 1 lot): {'open': 4}
+hold min  scaled med 126  unscaled med 18
+
+matched at same age (4 scaled eps): percentile of scaled ep among unscaled eps of the same age (0.5 = no difference)
+  SOL fee claimed / lot        median pct 0.90  share above unscaled median 75%
+  moves (rebalances)           median pct 0.63  share above unscaled median 50%
+  price change since open      median pct 0.53  share above unscaled median 50%
+  price change before scale: med +0.0%  share up 50%  share >+10% 0%
+
+pnl per first lot / win / total SOL:  scaled -1.1% 50% -0.1 | unscaled -0.1% 28% -0.2
+SOL fee per SOL-hour: before scale 0.0010  after scale 0.0023 (after uses first+fresh as capital, an upper bound on capital)
+
+fixed-lot estimate per lot (pnl × first/(first+fresh)): -0.11%  95% CI [-0.53%, +0.27%]  n=95
+leader actual per SOL committed: -0.14%  95% CI [-0.54%, +0.24%]
+
+scaled within 2 min of open (size chosen at entry): 1 eps  pnl/first -0.9% win 0% total -0.0
+scaled later (pyramiding):                         3 eps  pnl/first -1.1% win 67% total -0.1
+late scalers matched at same age (3):
+  SOL fee claimed / lot        median pct 0.81  share above unscaled median 67%
+  moves (rebalances)           median pct 0.43  share above unscaled median 33%
+  price change since open      median pct 0.26  share above unscaled median 33%
+  price change before scale: med +0.0%  share up 33%
+early scalers: positions opened in first 2 min: {2: 1}
+
+Is the early signal predictive on its own? (episodes alive >= A min, split by SOL fee/lot in first A min)
+  A=10 all            n=  61  top quartile pnl/first   +1.3% win  40% | rest   -0.2% win  37%  | top-quartile share later scaled 13%
+  A=10 unscaled only  n=  55  top quartile pnl/first   +1.5% win  38% | rest   -0.1% win  36%  | top-quartile share later scaled 0%
+  A=30 all            n=  43  top quartile pnl/first   +1.1% win  60% | rest   -0.2% win  33%  | top-quartile share later scaled 10%
+  A=30 unscaled only  n=  37  top quartile pnl/first   +1.0% win  67% | rest   -0.1% win  29%  | top-quartile share later scaled 0%
+
+scaled eps: total -0.1 SOL, top5 -0.1, top10 -0.1, top20 -0.1; per SOL committed -0.5%
+  9pxx-SOL       first 1.00 peak 2.07 pnl +0.08 hold 58min scale@2min
+  Dz9m-SOL       first 1.00 peak 3.38 pnl +0.01 hold 437min scale@45min
+  Xsc9-SOL       first 1.00 peak 2.04 pnl -0.01 hold 132min scale@0min
+  Xsc9-SOL       first 7.00 peak 14.11 pnl -0.19 hold 119min scale@66min
+by half-month: {'2026-12-2': (4, -0.1)}
