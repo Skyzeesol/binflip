@@ -34,6 +34,7 @@ import {
   type TxSender,
 } from "@binflip/core";
 import { positionActivity, schema, type Db } from "@binflip/db";
+import { abandonOpenFlips } from "./openFlips.js";
 import type { startSwapBack } from "./swapback.js";
 import { runFlip, type FlipProgress } from "./flipSteps.js";
 import { DEPOSIT_SLIPPAGE_PCT, StepError, sendRebuilding } from "./deposit.js";
@@ -238,7 +239,9 @@ export function startManagement(p: {
       }
       const before = await builder.tokenBalance(tokenMint);
       await sendAll(await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true }));
-      const received = (await builder.tokenBalance(tokenMint)) - before;
+      // A flip stuck for over 30 min still holds its token in the wallet: sell it with the close's own.
+      const flipHeld = await abandonOpenFlips(db, pos.id).catch(() => 0n);
+      const received = (await builder.tokenBalance(tokenMint)) - before + flipHeld;
       await save({ status: "confirmed" });
       // Final value = what the decision saw just before the close (the chain ledger refines it later).
       await db

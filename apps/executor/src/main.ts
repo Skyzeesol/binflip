@@ -43,6 +43,7 @@ import {
 } from "@binflip/core";
 import { createDb, schema, type Db } from "@binflip/db";
 import { startSwapBack } from "./swapback.js";
+import { abandonOpenFlips } from "./openFlips.js";
 import { startAccount } from "./account.js";
 import { startManualOpen } from "./manualOpen.js";
 import { startManagement } from "./management.js";
@@ -440,7 +441,10 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
       after.push("🔁 Yeni aralıkta fiyatın üstü yok: token SOL'e çevrilmek üzere kuyrukta.");
     }
     if (exits && tokenMint && action.pool) {
-      const received = (await l.builder.tokenBalance(tokenMint)) - before;
+      // A down flip that took token out and never put it back (its add failed) can't finish once the
+      // position is closed: sell that token with the close's own (ETHCH-style strand, 23 Dec).
+      const flipHeld = plan.do === "close" && ours ? await abandonOpenFlips(db, ours.id).catch(() => 0n) : 0n;
+      const received = (await l.builder.tokenBalance(tokenMint)) - before + flipHeld;
       if (received > 0n) {
         // Smart Token Retention (DLMM): keep the token for the hold time; a re-add reuses it.
         const retain = cs.smartTokenRetention && action.protocol === "dlmm";
