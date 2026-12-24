@@ -683,4 +683,5 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
 - Kayıtlar: `scale_up` (scaleOf, lamports, leaderLamports, groupLamports), `open`/`position_result` satırlarında pozisyonun kendi `lamports`/`lotLamports` değeri ve `scaleOf`.
 - Testler 157/157. `leader_vs_copy.py` artık "m lota kadar takip" tahminini de yazıyor (kaba: getiri sermaye payıyla orantılı varsayılır).
 - Canlıya almak kullanıcı kararı; 0,1 lot, 3 hak ve 3× ile en fazla ~0,9 SOL + kira bağlanabilir.
+- **Tahmin (22 Ara, sunucu, `leader_vs_copy_cap_*.txt`):** liderin bütün SOL=Y serilerinde (14 Ara'dan beri) sabit lot −%0,02, 3 lota kadar takip +%0,23, sınırsız +%0,26 (yatırılan SOL başına). Pilotun kopyaladığı 163 seride ise etki küçük: −%0,80 → 3× −%0,60 (liderin tarafı). Kârlı büyütmeler pilotun 3 hakla yakaladığı serilerde değil. Sonuç: kuralı açmak tek başına pilotu belirgin şekilde iyileştirmez; kazanç büyük ölçüde hangi serilerin kopyalandığına bağlı.
 
