@@ -1,3 +1,4 @@
+import { ledgerInvested } from "../meteora/ledger.js";
 import type { DlmmTxBuilder } from "../meteora/dlmmTx.js";
 import type { ManagedPosition } from "./manage.js";
 
@@ -15,7 +16,7 @@ export interface LivePositionRow {
   /** Value taken out by partial removes / moves (SOL). NULL = not measured (legacy): see `pnlBasis`. */
   withdrawnSol?: string | null;
   /** Flows read from the position's own transactions (lamports), synced by the manager. */
-  ledger?: { in: number; out: number; fee: number; at: number } | null;
+  ledger?: { in: number; out: number; fee: number; at: number; peak?: number } | null;
 }
 
 /**
@@ -29,7 +30,11 @@ export interface LivePositionRow {
 export function pnlBasis(row: LivePositionRow, lastActionAt: Date | null): { deposited: number; takenOut: number } | null {
   if (row.withdrawnSol !== null) return { deposited: Number(row.depositedSol), takenOut: feesTakenOutLamports(row) };
   const L = row.ledger;
-  if (L && L.in > 0 && (!lastActionAt || L.at > lastActionAt.getTime())) return { deposited: L.in, takenOut: L.out + L.fee };
+  // Peak capital as the base, Σ in minus it as re-added money taken back out (same PnL, honest %).
+  if (L && L.in > 0 && (!lastActionAt || L.at > lastActionAt.getTime())) {
+    const deposited = ledgerInvested(L);
+    return { deposited, takenOut: L.out + L.fee - (L.in - deposited) };
+  }
   return null;
 }
 

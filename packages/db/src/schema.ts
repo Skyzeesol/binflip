@@ -350,7 +350,7 @@ export const positions = pgTable(
      * { in, out, fee } lamports, `sigs` = last counted signature per position account, `at` = last sync (ms).
      * When present it is the source of invested / PnL / fees (LP Agent's way); null = not synced yet.
      */
-    ledger: jsonb("ledger").$type<{ in: number; out: number; fee: number; sigs: Record<string, string>; at: number }>(),
+    ledger: jsonb("ledger").$type<{ in: number; out: number; fee: number; sigs: Record<string, string>; at: number; net?: number; peak?: number }>(),
     /** Where it came from: copy (leader), panel / telegram (opened by us on request), wallet (found in the agent wallet). */
     origin: text("origin"),
     /** Per-position fee handling for positions we open on request: compound back in, or sell to SOL. */

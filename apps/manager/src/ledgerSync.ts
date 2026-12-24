@@ -1,5 +1,5 @@
 import { and, eq, isNotNull } from "drizzle-orm";
-import { addLedger, decodeMeteoraTx, ledgerOfTx, SolanaRpc, type DlmmTxBuilder, type LedgerTotals, type Logger } from "@binflip/core";
+import { addLedger, decodeMeteoraTx, ledgerOfTx, SolanaRpc, stepCapital, type DlmmTxBuilder, type LedgerCapital, type LedgerTotals, type Logger } from "@binflip/core";
 import { schema, type Db } from "@binflip/db";
 
 const WSOL = "So11111111111111111111111111111111111111112";
@@ -29,6 +29,7 @@ export async function syncLedgers(db: Db, rpc: SolanaRpc, builder: DlmmTxBuilder
     .filter((p) => (failures.get(p.id)?.until ?? 0) <= now)
     .filter((p) => {
       const at = p.ledger?.at ?? 0;
+      if (needsRebuild(p.ledger)) return true;
       if (p.state === "CLOSED") return !p.ledger || (p.closedAt !== null && at < p.closedAt.getTime() + SETTLE_MS && now - p.closedAt.getTime() > SETTLE_MS);
       return now - at > OPEN_EVERY_MS;
     })
@@ -49,20 +50,27 @@ export async function syncLedgers(db: Db, rpc: SolanaRpc, builder: DlmmTxBuilder
       }
       const pool = { binStep, solSide: mintX === WSOL ? ("x" as const) : ("y" as const) };
       const prev: Ledger = p.ledger ?? { in: 0, out: 0, fee: 0, sigs: {}, at: 0 };
-      let totals: LedgerTotals = { in: prev.in, out: prev.out, fee: prev.fee };
-      const sigs = { ...prev.sigs };
-      for (const account of new Set([...Object.keys(sigs), p.ourPosition!])) {
+      // A ledger from before peak capital was tracked is read again from the start (same accounts).
+      const rebuild = needsRebuild(p.ledger);
+      let totals: LedgerTotals = rebuild ? { in: 0, out: 0, fee: 0 } : { in: prev.in, out: prev.out, fee: prev.fee };
+      let capital: LedgerCapital = rebuild ? { net: 0, peak: 0 } : { net: prev.net ?? 0, peak: prev.peak ?? 0 };
+      const sigs: Record<string, string> = rebuild ? {} : { ...prev.sigs };
+      for (const account of new Set([...Object.keys(prev.sigs), p.ourPosition!])) {
         const fresh = await newSignatures(rpc, account, sigs[account]);
         for (const s of fresh) {
           const tx = await rpc.getTransaction(s);
           if (!tx) throw new Error(`transaction ${s} not available yet`);
-          if (tx.meta && !tx.meta.err) totals = addLedger(totals, ledgerOfTx(decodeMeteoraTx(tx), account, pool, fallbackBin));
+          if (tx.meta && !tx.meta.err) {
+            const t = ledgerOfTx(decodeMeteoraTx(tx), account, pool, fallbackBin);
+            totals = addLedger(totals, t);
+            capital = stepCapital(capital, t);
+          }
           sigs[account] = s;
         }
       }
       await db
         .update(schema.positions)
-        .set({ ledger: { ...totals, sigs, at: now } })
+        .set({ ledger: { ...totals, ...capital, sigs, at: rebuild && prev.at ? Math.max(prev.at, now) : now } })
         .where(eq(schema.positions.id, p.id));
       failures.delete(p.id);
     } catch (err) {
@@ -74,6 +82,11 @@ export async function syncLedgers(db: Db, rpc: SolanaRpc, builder: DlmmTxBuilder
 }
 
 /** Signatures after `last`, oldest first (all pages). */
+/** Ledgers written before peak capital was tracked (they only have Σ in / out / fee). */
+export function needsRebuild(L: { peak?: number } | null | undefined): boolean {
+  return !!L && typeof L.peak !== "number";
+}
+
 async function newSignatures(rpc: SolanaRpc, account: string, last: string | undefined): Promise<string[]> {
   const out: string[] = [];
   let before: string | undefined;

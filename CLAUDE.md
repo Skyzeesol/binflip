@@ -838,3 +838,10 @@ Kullanıcı: ETHCH/SOL (pozisyon `3w7sRJ…L28rgV`, havuz `9rcSPE…`, 1,58 SOL,
 Kullanıcı: "elde coin mi kalmış". Bot cüzdanında 44.814 humanso (`7bRLMF…pump`, ≈0,156 SOL). Zincir: 17:36:56 UTC'de aşağı flip token bin'lerini çekti (44.814 token cüzdana), ekleme (`rebalance_liquidity`) iki kez düştü, 17:37:54'te lider kapattı. Kapanışın swap-back'i sadece kapanıştan çıkan 188.359 token'ı sattı (bakiye farkı); flip'in cüzdanda bekleyen token'ı kaldı.
 - **Düzeltme (`apps/executor/src/openFlips.ts`):** pozisyon kapanırken (lider kapanışı ve TP/SL kapanışı) bitmemiş flip kayıtları `failed / flip_abandoned_position_closed` yapılır ve çektikleri token (`plan.stage = removed`, `received`, taraf x) kapanışın token'ına eklenip birlikte satılır. Satış yine bakiyeyle sınırlı (çift satış yok). Miktarı henüz uzlaştırılmamış flip'ler §56 taramasına kalır (kapanıştan 30 dk sonra).
 - Bu sefer kalan token'ı §56 taraması kapanıştan 30 dk sonra (10 dk'lık turda) otomatik satar.
+
+## 60. "Invested" = en yüksek net sermaye (24 Aralık 2026)
+
+Kullanıcı: PLEDGY/SOL kopyası (lider %37, bizde "%7"). Zincir: havuzda net **+0,305 SOL**, sermaye 0,5 SOL (≈ %60). Yüzde, Σ eklenen (3,50 SOL) üzerinden hesaplandığı için düşük çıkıyordu: 13 saatte ~40 flip/geri flip, her yeniden ekleme "yatırım" sayılıyordu (ETHCH 9,99 da aynı). Ağ ücretleri 116 işlemde 0,0024 SOL. LP Agent da Σ deposit kullanıyor; flip'li pozisyonlarda orada düşük görünmeye devam eder.
+- **Düzeltme:** zincir defteri işlem sırasıyla `net += in − out − fee` ve `peak = max(peak, net)` tutar (`core/meteora/ledger.ts` `stepCapital`, `ledgerInvested`). Flip, geri flip ve compound net'i değiştirmez; claim edilen fee net'i düşürür. Panel (`positionMetrics`), Telegram `/pozlar` ve eski satırların TP/SL tabanı (`pnlBasis`) Invested ve PnL %'yi `peak`'e göre hesaplar; PnL tutarı aynı.
+- Eski defterler (`peak` yok) aynı hesaplarla baştan yeniden okunur (`needsRebuild`; kapalılar dahil, turda 15 pozisyon). O zamana kadar Σ in kullanılır.
+- TP/SL zaten `deposited_sol` ile ölçülüyordu (flip eklemeleri onu artırmaz), etkilenmedi.

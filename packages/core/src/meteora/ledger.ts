@@ -69,6 +69,28 @@ export function ledgerOfTx(decoded: Decoded[], position: string, pool: LedgerPoo
   return t;
 }
 
+/**
+ * Capital actually at work, tx by tx in time order: net = Σ (in − out − fee claimed), peak = its highest value.
+ * A flip (remove token, add it back above price), a back flip and a compound (claim + add) leave net about where it
+ * was, so `peak` stays the money really put in, while Σ in counts every re-add again (ETHCH 9.99, PLEDGY 3.50 SOL
+ * for a 0.5 SOL position). Claimed fees lower net: profit taken out is not capital.
+ */
+export interface LedgerCapital {
+  /** Lamports. */
+  net: number;
+  peak: number;
+}
+
+export function stepCapital(c: LedgerCapital, t: LedgerTotals): LedgerCapital {
+  const net = c.net + t.in - t.out - t.fee;
+  return { net, peak: Math.max(c.peak, net) };
+}
+
+/** What PnL % is measured against: the peak capital once known, else Σ in (old ledgers before a rebuild). */
+export function ledgerInvested(L: { in: number; peak?: number | null }): number {
+  return typeof L.peak === "number" && L.peak > 0 ? L.peak : L.in;
+}
+
 export function addLedger(a: LedgerTotals, b: LedgerTotals): LedgerTotals {
   return { in: a.in + b.in, out: a.out + b.out, fee: a.fee + b.fee };
 }

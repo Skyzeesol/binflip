@@ -1,3 +1,4 @@
+import { ledgerInvested } from "@binflip/core";
 /**
  * Portfolio numbers, the way LP Agent defines them (docs.lpagent.io/features/portfolio):
  * Total Closed, Win Rate, Avg Invested, Fee Earned, Total Profit, Avg Monthly Profit,
@@ -22,7 +23,7 @@ export interface PositionNumbers {
    * (LP Agent's numbers): invested = Σ in, fees = Σ claimed (+ unclaimed while open),
    * PnL = value (0 once closed) + Σ out + Σ claimed − Σ in.
    */
-  ledger?: { in: number; out: number; fee: number } | null;
+  ledger?: { in: number; out: number; fee: number; peak?: number | null } | null;
 }
 
 export interface PositionMetrics {
@@ -48,8 +49,10 @@ export function positionMetrics(p: PositionNumbers, now = new Date()): PositionM
     const totalFee = L.fee + (open ? p.unclaimedFee : 0);
     const value = open ? p.value : 0;
     const pnl = value === null || L.in <= 0 ? null : value + L.out + L.fee - L.in;
-    const pnlPct = pnl === null ? null : (pnl / L.in) * 100;
-    return { totalFee, feePct: L.in > 0 ? (totalFee / L.in) * 100 : null, pnl, pnlPct, ageMs, invested: L.in, dpr: dprOf(pnlPct) };
+    // % of the capital really put in (peak net), not of Σ in: flips and compounds re-add the same money.
+    const invested = ledgerInvested(L);
+    const pnlPct = pnl === null || invested <= 0 ? null : (pnl / invested) * 100;
+    return { totalFee, feePct: invested > 0 ? (totalFee / invested) * 100 : null, pnl, pnlPct, ageMs, invested, dpr: dprOf(pnlPct) };
   }
   const totalFee = p.claimedFee + p.unclaimedFee;
   const feePct = p.invested > 0 ? (totalFee / p.invested) * 100 : null;
@@ -241,7 +244,7 @@ export interface PositionRowLike {
   openedAt: Date | null;
   createdAt: Date;
   closedAt: Date | null;
-  ledger: { in: number; out: number; fee: number; at: number } | null;
+  ledger: { in: number; out: number; fee: number; at: number; peak?: number } | null;
 }
 
 const num = (v: string | null | undefined) => (v === null || v === undefined ? null : Number(v));
@@ -251,7 +254,7 @@ export function rowLedger(p: Pick<PositionRowLike, "state" | "closedAt" | "ledge
   const L = p.ledger;
   if (!L) return null;
   if (p.state === "CLOSED" && (!p.closedAt || L.at < p.closedAt.getTime())) return null;
-  return { in: L.in / 1e9, out: L.out / 1e9, fee: L.fee / 1e9 };
+  return { in: L.in / 1e9, out: L.out / 1e9, fee: L.fee / 1e9, peak: typeof L.peak === "number" ? L.peak / 1e9 : null };
 }
 
 export function rowMetrics(p: PositionRowLike, now = new Date()): PositionMetrics {

@@ -181,3 +181,12 @@ describe("copyStats", () => {
     expect(s.pnlSol).toBeCloseTo(0.0087, 9);
   });
 });
+
+describe("ledger PnL % against peak capital", () => {
+  it("PLEDGY: +0.309 SOL on 0.5 SOL put in is ~62 %, not 0.309 / 3.50", () => {
+    const m = positionMetrics({ invested: 0, value: 0, claimedFee: 0, compoundedFee: 0, unclaimedFee: 0, openedAt: new Date(0), closedAt: new Date(13 * 3600_000), ledger: { in: 3.5, out: 3.492, fee: 0.317, peak: 0.5 } }, new Date(13 * 3600_000));
+    expect(m.pnl).toBeCloseTo(0.309, 3);
+    expect(m.invested).toBe(0.5);
+    expect(m.pnlPct).toBeCloseTo(61.8, 1);
+  });
+});

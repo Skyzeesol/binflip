@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { decodeMeteoraTx } from "./decode.js";
-import { ledgerOfTx } from "./ledger.js";
+import { ledgerInvested, ledgerOfTx, stepCapital } from "./ledger.js";
 import { binPrice } from "../strategy/bins.js";
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../test/fixtures/tx");
@@ -31,5 +31,32 @@ describe("position ledger from program events", () => {
     const t = ledgerOfTx(d, r.data.position as string, { binStep: 100, solSide: "y" }, 0);
     expect(t.in).toBeGreaterThan(0);
     expect(t.in).toBeCloseTo(Number(r.data.y_added_amount) + Number(r.data.x_added_amount) * binPrice(r.data.active_bin_id as number, 100), 0);
+  });
+});
+
+describe("peak capital (flips re-add the same money)", () => {
+  it("a 0.5 SOL position flipped many times is 0.5 SOL invested, not Σ in", () => {
+    let c = { net: 0, peak: 0 };
+    let sumIn = 0;
+    const step = (t: { in: number; out: number; fee: number }) => {
+      c = stepCapital(c, t);
+      sumIn += t.in;
+    };
+    step({ in: 0.5e9, out: 0, fee: 0 }); // open
+    for (let i = 0; i < 40; i++) {
+      step({ in: 0, out: 0.08e9, fee: 0 }); // flip: remove token bins
+      step({ in: 0.08e9, out: 0, fee: 0 }); // flip: add them back above price
+    }
+    step({ in: 0, out: 0, fee: 0.01e9 }); // claim
+    step({ in: 0.01e9, out: 0, fee: 0 }); // compound: same fee back in
+    expect(sumIn / 1e9).toBeCloseTo(3.71, 2);
+    expect(c.peak / 1e9).toBeCloseTo(0.5, 6);
+    expect(ledgerInvested({ in: sumIn, peak: c.peak }) / 1e9).toBeCloseTo(0.5, 6);
+  });
+  it("a real top-up raises it; old ledgers without peak fall back to Σ in", () => {
+    let c = stepCapital({ net: 0, peak: 0 }, { in: 1e9, out: 0, fee: 0 });
+    c = stepCapital(c, { in: 0.5e9, out: 0, fee: 0 });
+    expect(c.peak).toBe(1.5e9);
+    expect(ledgerInvested({ in: 2e9 })).toBe(2e9);
   });
 });
