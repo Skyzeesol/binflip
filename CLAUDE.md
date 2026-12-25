@@ -678,9 +678,24 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
 ## 42. "Lider düz grafiklere mi giriyor?" (25 Aralık 2026)
 
 - Kullanıcının gözlemi: liderin girdiği token'larda fiyat yatay (GPRO), normal yeni token'larda sert iniş çıkış. Sunum: https://claude.ai/artifact/NsRaGhnv1qJdKrUw4KktGU (GeckoTerminal 1 dk / 5 dk mumları, SOL cinsinden).
-- Güncel lider **DdCbcP8MaepQ1ZA1Hv4K6hD9iudtwRW52HJjxmUAhhWL** (G2Bu → GcEZ → DdCb, 24 Ara 12:59). 32 açık havuz, 140 SOL: 22'si büyük coin, hisse ya da LST, 10'u meme.
+- O anki lider **DdCbcP8MaepQ1ZA1Hv4K6hD9iudtwRW52HJjxmUAhhWL** (G2Bu'dan sonra; İbrahim'e göre ilk fonlama 23 Ara 01:19). 25 Ara 00:45'te `DU8pZTBWosfBZsATANUXBbu3kZzjsr52BWP6ZSVMnvFj`'ye döndü. 32 açık havuz, 140 SOL: 22'si büyük coin, hisse ya da LST, 10'u meme.
 - Anlık ölçüm (24 Ara 23:00): liderin 9 meme havuzunda 6 saatlik fiyat aralığı medyan %12, en hacimli 13 diğer meme havuzunda %87. Son 1 saatte %3'e karşı %12. %1'lik banttan çıkış saatte 9,8'e karşı 20,5. Büyük varlıklarda fark yok (~%3).
 - Ayıklama: G2Bu 21 Ara'da girişlerinin yarısını önceki 1 saatte >%10 oynamış token'lara yaptı ve bunların 14/30'undan 10 dk içinde çıktı. Düz görünen portföyün bir kısmı bu ayıklamadan geliyor.
 - Pilot (14–21 Ara, 228 kopya, kira hariç): girişten önceki düzlük sonucu değiştirmiyor. Gruplar: <%3: +0,9 mSOL; %3–10: +9,2; >%10: −8,2; veri yok: −3,8. >%10 girişleri atlamak haftaya ~+0,008 SOL eklerdi.
 - En büyük kazanç 2s9y (+9,35 SOL) düz değildi: tutma süresince fiyat aralığı %79, artış +%51; lot 7'den 15,7 SOL'e büyütüldü.
 - Öneri: düzlük filtresi kurulmaz, 28 Aralık değerlendirmesinde tekrar bakılır.
+
+## 43. İbrahim'in 25 Aralık cevabı (`skyspeed_20261225.zip`)
+
+- **Lot büyütmeyi izlemek:** 7–25 Ara, A + B, en az 1 lot eklenen 231 seri. Eklenen SOL'ün getirisi +%1,4 (%95 GA −0,1…+3,2), medyan 0. En iyi 5 seri +22,9, kalan 226 seri −5,0. 2s9y çıkarılınca +%0,2. Geç kalma sorunu yok: ilk lot eklemeden önce +17,5, sonra +15,5. "Büyütülen +15,1 / diğerleri −7,1" karşılaştırması büyütmeyi olduğundan iyi gösteriyor. Öneri: sanal + üst sınır. Bizim §41 tahminimizle uyumlu (`MM_SCALE_MAX_MULT` kurulmaz).
+- **2s9y:** A'da 21 Ara'ya kadar net +8,4 (kayıplar dahil). Onsuz A: 14 Ara'dan beri −0,3, 7 Ara'dan beri +3,5. B aynı token'dan +22,8.
+- **B ailesi (fonlayıcı `3vc8Ym…`) sabit lota daha uygun olabilir.** Kapanmış seriler, 7–25 Ara: A 2.206 seri +9,4 SOL, B 1.188 seri +34,5. B'de büyütülmeyen seriler de artıda: +16,3. İlk lot getirisi B +%0,57 (GA +0,22…+1,03), 2s9y'siz +%0,33; A ≈ 0. İbrahim'in `data/scaleup_marginal.csv` dosyasından biz de aynı sonucu aldık. B aynı motor: açılışların 2.023/2.054'ü `round(100/bin_step)` genişlikte (bs 8'de 13 bin = JS `Math.round`). Lotlar 1 ve 10 SOL. Rotasyon: HGhR → AhWZ → Fce8 → 3yUL → 5Gk3 → DERz → 9pK9 → EeEJ → 2L2z → 664E → HbB3 → kjZz → AT98 (22 Ara 23:45) → **9NoHwmKJ7B4FcABXmopPAnb9tGdZbPj3WxoaTeu7mqdw** (24 Ara 19:21).
+- **İbrahim'in soruları (öncelik 1, 2, 4):**
+  1. Pilotu ya da sanal bir kopyayı B'ye (3vc8) bağlamak, A ile aynı lot ve slotla yan yana.
+  2. Lider −%0,80, biz +%0,06: masraflar aynı mı, ağırlık farkı mı; seri başına eşit ağırlıkla sonuç.
+  3. Gecikmenin bedeli: açılışta aktif bin farkı, kapanış satış fiyatı farkı.
+  4. Büyütme kopyalama planı: başka havuzda aynı token ayrı slot mu, üst sınır, azaltma aynalanacak mı.
+  5. H5'in Aralık verisinde güven aralığıyla sonucu.
+  6. Açıklanamayan 0,013 SOL (bağlanamayan 182 satır).
+  7. Gölge motorun tutmayan %18–24'ünün sebebi.
+- 25 Ara 15:45: pilot DU8p'yi otomatik takip ediyor (son işlemleri DU8p'nin havuzlarında). Sunucudaki araştırma oturumunun girişi 25 Ara 15:46'da süresi dolduğu için çalışmıyor; sunucuda yeniden giriş gerekiyor (kullanıcının adımı).
