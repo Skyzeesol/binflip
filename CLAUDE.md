@@ -674,3 +674,13 @@ Kullanıcı: "Meridian LP botunu ayrı olarak incele ve geliştir … geri alın
 - Zincirden (Helius, sunucu oturumu): 231 açılış, hepsi bir liderle eşleşti, kopya gecikmesi medyan 2–3 sn. 228 kapanan kopyanın neti −0,1417 SOL. Bunun 0,1397'si kapanışta dönmeyen token hesabı kirası; boş hesap kapatma bu hafta +0,164 SOL geri getirdi. **Hafta ≈ başa baş (+0,005…+0,025 SOL).** İlk dönemde kopya başına ~−2,5 mSOL idi, bu hafta kira iadeleriyle ~+0,1 mSOL.
 - Kira hariç kazanan kopya 67/228, medyan ≈ 0. Kötü günler düzeltilen hatalara denk geliyor: 16 Ara ETCHY/toz zinciri, 18–19 Ara ZCAT transfer ücreti. 20 Ara kurulumundan sonra açılan 38 kopya kira hariç +0,019 SOL. Başarısız işlem oranı %4,7 (önceki dönem %7,6).
 - A ailesi rotasyonları (CG1H 16 Ara, 7df5 18 Ara, G2Bu 21 Ara) otomatik takip edildi. Kayıt aracı ve gölge servis hâlâ 6Dkp dönemi cüzdanlarında; geçiş kullanıcı onayı ister.
+
+## 42. "Lider düz grafiklere mi giriyor?" (25 Aralık 2026)
+
+- Kullanıcının gözlemi: liderin girdiği token'larda fiyat yatay (GPRO), normal yeni token'larda sert iniş çıkış. Sunum: https://claude.ai/artifact/NsRaGhnv1qJdKrUw4KktGU (GeckoTerminal 1 dk / 5 dk mumları, SOL cinsinden).
+- Güncel lider **DdCbcP8MaepQ1ZA1Hv4K6hD9iudtwRW52HJjxmUAhhWL** (G2Bu → GcEZ → DdCb, 24 Ara 12:59). 32 açık havuz, 140 SOL: 22'si büyük coin, hisse ya da LST, 10'u meme.
+- Anlık ölçüm (24 Ara 23:00): liderin 9 meme havuzunda 6 saatlik fiyat aralığı medyan %12, en hacimli 13 diğer meme havuzunda %87. Son 1 saatte %3'e karşı %12. %1'lik banttan çıkış saatte 9,8'e karşı 20,5. Büyük varlıklarda fark yok (~%3).
+- Ayıklama: G2Bu 21 Ara'da girişlerinin yarısını önceki 1 saatte >%10 oynamış token'lara yaptı ve bunların 14/30'undan 10 dk içinde çıktı. Düz görünen portföyün bir kısmı bu ayıklamadan geliyor.
+- Pilot (14–21 Ara, 228 kopya, kira hariç): girişten önceki düzlük sonucu değiştirmiyor. Gruplar: <%3: +0,9 mSOL; %3–10: +9,2; >%10: −8,2; veri yok: −3,8. >%10 girişleri atlamak haftaya ~+0,008 SOL eklerdi.
+- En büyük kazanç 2s9y (+9,35 SOL) düz değildi: tutma süresince fiyat aralığı %79, artış +%51; lot 7'den 15,7 SOL'e büyütüldü.
+- Öneri: düzlük filtresi kurulmaz, 28 Aralık değerlendirmesinde tekrar bakılır.
