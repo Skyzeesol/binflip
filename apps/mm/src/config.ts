@@ -21,6 +21,8 @@ export interface MmConfig {
   live: boolean;
   lotLamports: bigint;
   maxPositions: number;
+  /** At most this many copies per leader family (LiveOptions.familyMax); 0 = off. */
+  familyMax: number;
   reserveLamports: bigint;
   slippageBins: number;
   priorityMicroLamports: number;
@@ -116,6 +118,7 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     live: oneOf("MM_LIVE", "0", ["0", "1"] as const) === "1",
     lotLamports: sol("MM_LOT_SOL", 0.1, 0.01, 5),
     maxPositions: int("MM_MAX_POSITIONS", 3, 1, 20),
+    familyMax: int("MM_MAX_PER_FAMILY", 0, 0, 20),
     reserveLamports: sol("MM_RESERVE_SOL", 0.15, 0.05, 100),
     slippageBins: int("MM_SLIPPAGE_BINS", 0, 0, 10),
     priorityMicroLamports: int("MM_PRIORITY_MICROLAMPORTS", 10_000, 0, 10_000_000),
@@ -134,6 +137,8 @@ export function parseMmConfig(env: NodeJS.ProcessEnv): MmConfig {
     stuckCloseMin: int("MM_STUCK_CLOSE_MIN", 20, 0, 1440),
   };
   if (cfg.leaders.length > cfg.leadersMax) errors.push(`MM_LEADERS_MAX=${cfg.leadersMax} is below the ${cfg.leaders.length} configured wallets`);
+  if (cfg.familyMax > cfg.maxPositions) errors.push(`MM_MAX_PER_FAMILY=${cfg.familyMax} is above MM_MAX_POSITIONS=${cfg.maxPositions}`);
+  if (cfg.familyMax && !cfg.leaderFunders.length && cfg.leaders.length < 2) errors.push("MM_MAX_PER_FAMILY needs MM_LEADER_FUNDERS or several MM_LEADERS (one family has nothing to share with)");
   if (errors.length) throw new ConfigError(`invalid mm settings (nothing started):\n  ${errors.join("\n  ")}`);
   return cfg;
 }

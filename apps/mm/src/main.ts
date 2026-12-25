@@ -126,6 +126,7 @@ await runService("mm", async ({ config, log }) => {
     live = new LiveMm(new DlmmTxBuilder(conn, owner), new TxSender(conn, signer), owner, {
       lotLamports: cfg.lotLamports,
       maxPositions: cfg.maxPositions,
+      familyMax: cfg.familyMax || undefined,
       onePerPool: LEADERS.length > 1 || cfg.leaderFunders.length > 0, // the operator's wallets open the same pool within seconds
       reserveLamports: cfg.reserveLamports,
       slippageBins: cfg.slippageBins,
@@ -234,7 +235,7 @@ await runService("mm", async ({ config, log }) => {
         // a wallet found through the funding wallets is copied only while it opens like the engine
         const shapeOk = !discovery?.isFound(LEADER) || engineShape(ev.width, bs);
         if (!shapeOk) write("leaders", { t, kind: "open_not_engine_shape", leader: LEADER, sig: info.signature, position: ev.position, pool: ev.pool, binStep: bs, width: ev.width });
-        if (live && shapeOk && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime! });
+        if (live && shapeOk && liveOpenAllowed(ev, blockTime, Math.floor(Date.now() / 1000), info.late)) void live.onLeaderOpen({ leaderPosition: ev.position, pool: ev.pool, t: blockTime!, family: familyOf(LEADER) });
       }
     }
   }
@@ -326,6 +327,8 @@ await runService("mm", async ({ config, log }) => {
       (kind, obj) => write(kind, obj),
     )
     : null;
+  /** A leader's family: the funding wallet it was found through, or the wallet itself (configured by hand). */
+  const familyOf = (wallet: string): string => discovery?.funderOf(wallet) ?? wallet;
   // A found wallet whose feed file is missing starts from its funding only if that is recent (as when it
   // is found): from an old funding it would page through hours of a busy wallet's history, holding up
   // the other feeds, to replay opens too old to copy. Its copies' closes are covered by the chain check.
@@ -337,6 +340,18 @@ await runService("mm", async ({ config, log }) => {
     if (readiness.leaderOk()) log.info("first successful leader read: new opens allowed (if pool data is fresh)");
   };
   await live?.reconcileLeaderPositions("startup");
+  // Copies from before MM_MAX_PER_FAMILY have no family: read their leader position's owner on chain
+  // (retried each minute until all are known; until then they count only toward MM_MAX_POSITIONS).
+  const fillFamilies = async () => {
+    const keys = live?.unknownFamilies() ?? [];
+    if (!cfg.familyMax || !keys.length) return;
+    const res = await rpc.call<{ value: Array<{ data: [string, string] } | null> }>("getMultipleAccounts", [keys.slice(0, 100), { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 40, length: 32 } }]);
+    const found = new Map<string, string>();
+    res.value.forEach((a, i) => { if (a) found.set(keys[i]!, familyOf(new PublicKey(Buffer.from(a.data[0], "base64")).toBase58())); });
+    const n = live!.assignFamilies(found);
+    if (n) log.info({ assigned: n, families: live!.families() }, "families of earlier copies read from chain");
+  };
+  if (live && cfg.familyMax) await fillFamilies().catch((err) => log.warn({ err: (err as Error).message }, "families of earlier copies unreadable (retried)"));
 
   // ── loops ───────────────────────────────────────────────────────────────────
   let stopped = false;
@@ -355,6 +370,8 @@ await runService("mm", async ({ config, log }) => {
       }
     })();
   };
+  if (live && cfg.familyMax) loop("families", 60_000, fillFamilies);
+
 
   // Push path: every pool change (a swap moving the active bin) runs the engine at once.
   const watcher = USE_WS

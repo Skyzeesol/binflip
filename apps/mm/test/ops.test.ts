@@ -32,6 +32,13 @@ describe("settings are validated before anything starts", () => {
     expect(() => parseMmConfig({ MM_LEADERS: A, MM_LEADER: B })).toThrow(/both set/);
     expect(() => parseMmConfig({ MM_LEADERS: " , " })).toThrow(/no wallet/);
   });
+  it("MM_MAX_PER_FAMILY: off by default; not above MM_MAX_POSITIONS; needs more than one family", () => {
+    const F = "GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4", G = "3vc8YmazVANcvVixBwKEA3iaAqNfxEMncDpuHeQu6vgB";
+    expect(parseMmConfig({}).familyMax).toBe(0);
+    expect(parseMmConfig({ MM_LEADER_FUNDERS: `${F},${G}`, MM_MAX_POSITIONS: "4", MM_MAX_PER_FAMILY: "2" }).familyMax).toBe(2);
+    expect(() => parseMmConfig({ MM_LEADER_FUNDERS: F, MM_MAX_POSITIONS: "3", MM_MAX_PER_FAMILY: "4" })).toThrow(/above MM_MAX_POSITIONS/);
+    expect(() => parseMmConfig({ MM_MAX_PER_FAMILY: "1" })).toThrow(/one family/);
+  });
   it("automatic discovery: off by default; funders are public keys, not followed leaders; limit covers the configured wallets", () => {
     const A = "6DkpcSfJiSGXY5p7FrWDaMhS2uoiVpDU6P9nS7X44ymV", F = "GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4";
     expect(parseMmConfig({ MM_LEADER: A })).toMatchObject({ leaderFunders: [], fundMinLamports: 500_000_000n, funderPollMs: 30_000, funderLookbackSec: 24 * 3600, leadersMax: 4 });
