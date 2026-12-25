@@ -126,6 +126,11 @@ export class LeaderDiscovery {
     this.save();
   }
 
+  /** The funding wallet a wallet was found through (dropped ones included: their copies may still be open). */
+  funderOf(wallet: string): string | undefined {
+    return this.state.found.find((f) => f.dest === wallet)?.funder;
+  }
+
   isFound(wallet: string): boolean {
     return this.state.found.some((f) => f.dest === wallet);
   }

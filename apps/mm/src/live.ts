@@ -41,6 +41,14 @@ export interface LiveOptions {
   closeAllFile: string;
   /** At most one of our positions per pool (set when several leader wallets are followed; see poolTaken). */
   onePerPool?: boolean;
+  /**
+   * At most this many copies per family (0/unset = off). A family is the funding wallet a leader
+   * wallet was found through (MM_LEADER_FUNDERS), so two operators' bots share maxPositions without
+   * the busier one taking every slot (25 Dec: all 3 slots held by family A, 173 opens skipped, none
+   * of family B copied). Copies whose family is not known yet (state from before this option) count
+   * only toward maxPositions until assignFamilies fills them in.
+   */
+  familyMax?: number;
   /** Sell requests for tokens sitting in the wallet (see takeSellRequests). */
   sellFile?: string;
   /**
@@ -78,6 +86,8 @@ export interface LiveOptions {
 
 interface OurPosition {
   leaderPosition: string;
+  /** The leader's family (its funding wallet, or the wallet itself if configured by hand). */
+  family?: string;
   pool: string;
   position: string;
   mintX: string;
@@ -119,6 +129,7 @@ interface OurPosition {
  */
 interface PendingSale {
   leaderPosition: string;
+  family?: string;
   position: string;
   pool: string;
   mintX: string;
@@ -158,6 +169,7 @@ interface PendingSale {
 interface PendingResult {
   position: string;
   leaderPosition: string;
+  family?: string;
   pool: string;
   mintX: string;
   openedAt?: number;
@@ -336,6 +348,7 @@ export class LiveMm {
       realizedPositions: this.realized.positions,
       /** realized net since the last resume (what the loss limit compares) */
       sinceResumeLamports: (this.realized.lamports - this.realized.base).toString(),
+      ...(this.opts.familyMax ? { families: this.families() } : {}),
     };
     return { ...s, idle: s.open + s.opening + s.preparing + s.salesOwed === 0 };
   }
@@ -416,7 +429,7 @@ export class LiveMm {
    * signal for the same leader position is dropped. `closeRequested` records a leader close that
    * arrives while our open is still in flight: before sending we cancel, after it lands we close.
    */
-  private readonly pending = new Map<string, { closeRequested: boolean; reason?: string; sent: boolean; pool: string }>();
+  private readonly pending = new Map<string, { closeRequested: boolean; reason?: string; sent: boolean; pool: string; family?: string }>();
 
   /**
    * Pools we hold, are opening or are preparing to open. İlginç's operator runs two wallets that
@@ -435,6 +448,40 @@ export class LiveMm {
     return this.inFlight();
   }
 
+  /** Copies of one family held, opening or being prepared (see LiveOptions.familyMax). */
+  familyCount(family: string): number {
+    const keys = new Set<string>();
+    for (const [k, p] of this.ours) if (p.family === family) keys.add(k);
+    for (const [k, o] of this.opening) if (o.family === family) keys.add(k);
+    for (const [k, s] of this.pending) if (s.family === family) keys.add(k);
+    return keys.size;
+  }
+
+  /** Copies by family (`unknown` = state from before families were recorded). */
+  families(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const p of [...this.ours.values(), ...this.opening.values()]) out[p.family ?? "unknown"] = (out[p.family ?? "unknown"] ?? 0) + 1;
+    return out;
+  }
+
+  /** Leader positions of copies whose family is not recorded (to be read on chain). */
+  unknownFamilies(): string[] {
+    return [...this.ours.values(), ...this.opening.values()].filter((p) => !p.family).map((p) => p.leaderPosition);
+  }
+
+  /** Fill in families found on chain for copies that had none (leader position → family). */
+  assignFamilies(found: Map<string, string>): number {
+    let n = 0;
+    for (const m of [this.ours, this.opening] as Map<string, OurPosition>[]) {
+      for (const [k, p] of m) {
+        const f = found.get(k);
+        if (!p.family && f) { p.family = f; n++; }
+      }
+    }
+    if (n) this.save();
+    return n;
+  }
+
   /** Opens not yet in `ours`: being prepared (memory) or broadcast with unknown outcome (persisted). */
   private inFlight(): number {
     return new Set([...this.pending.keys(), ...this.opening.keys()]).size;
@@ -444,15 +491,16 @@ export class LiveMm {
     return fs.existsSync(this.opts.killFile) || fs.existsSync(this.opts.closeAllFile);
   }
 
-  async onLeaderOpen(e: { leaderPosition: string; pool: string; t: number }): Promise<void> {
+  async onLeaderOpen(e: { leaderPosition: string; pool: string; t: number; family?: string }): Promise<void> {
     if (this.ours.has(e.leaderPosition) || this.pending.has(e.leaderPosition) || this.opening.has(e.leaderPosition)) return; // duplicate
     const skip = (reason: string, extra: Record<string, unknown> = {}) => this.record("live", { ...e, kind: "open_skipped", reason, ...extra });
     if (this.stopped()) return skip("kill_file");
     const stale = this.opts.stale?.();
     if (stale) return skip("stale_data", { why: stale });
     if (this.ours.size + this.inFlight() >= this.opts.maxPositions) return skip("max_positions");
+    if (this.opts.familyMax && e.family && this.familyCount(e.family) >= this.opts.familyMax) return skip("family_max");
     if (this.opts.onePerPool && this.poolTaken(e.pool)) return skip("same_pool");
-    const slot = { closeRequested: false, sent: false, pool: e.pool } as { closeRequested: boolean; reason?: string; sent: boolean; pool: string };
+    const slot = { closeRequested: false, sent: false, pool: e.pool, family: e.family } as { closeRequested: boolean; reason?: string; sent: boolean; pool: string; family?: string };
     this.pending.set(e.leaderPosition, slot); // reservation: from here on every exit path must release it
     try {
       const info = await withTimeout(this.builder.poolInfo(e.pool), PREP_TIMEOUT_MS, "pool read");
@@ -479,7 +527,7 @@ export class LiveMm {
       if (slot.closeRequested) return skip("leader_closed_before_open");
       if (this.stopped()) return skip("kill_file_before_send");
       const now = Math.floor(Date.now() / 1000);
-      const rec: OpeningRecord = { leaderPosition: e.leaderPosition, pool: e.pool, position: built.position!, mintX: info.mintX, binStep: info.binStep, range, openedAt: now, lastMoveAt: now, sigs: [], sentAt: now, spend: spend.toString() };
+      const rec: OpeningRecord = { leaderPosition: e.leaderPosition, family: e.family, pool: e.pool, position: built.position!, mintX: info.mintX, binStep: info.binStep, range, openedAt: now, lastMoveAt: now, sigs: [], sentAt: now, spend: spend.toString() };
       this.opening.set(e.leaderPosition, rec);
       this.save(); // position address persisted before the first broadcast
       slot.sent = true;
@@ -982,8 +1030,8 @@ export class LiveMm {
     const t = Math.floor(Date.now() / 1000);
     const done = async (kind: string, sigs: string[]) => {
       // One atomic save: the position (with its close intent) goes, the owed sale comes.
-      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0", openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt, saleSigs: [] });
-      else this.queueResult({ leaderPosition: p.leaderPosition, position: p.position, pool: p.pool, mintX: p.mintX, closeSigs: p.closeSigs ?? [], moveSigs: p.moveSigs, openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt }, t, 0n, p.closeSigs?.length ? undefined : "closed_outside_bot");
+      if (p.mintX !== WSOL_MINT) this.sales.set(p.position, { leaderPosition: p.leaderPosition, family: p.family, position: p.position, pool: p.pool, mintX: p.mintX, since: t, tries: 0, nextAt: 0, closeSigs: [...(p.closeSigs ?? [])], moveSigs: [...(p.moveSigs ?? [])], sold: "0", openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt, saleSigs: [] });
+      else this.queueResult({ leaderPosition: p.leaderPosition, family: p.family, position: p.position, pool: p.pool, mintX: p.mintX, closeSigs: p.closeSigs ?? [], moveSigs: p.moveSigs, openSigs: p.openSigs, failedSigs: p.failedSigs, openedAt: p.openedAt }, t, 0n, p.closeSigs?.length ? undefined : "closed_outside_bot");
       this.ours.delete(p.leaderPosition); // the only place a close intent is cleared
       this.save();
       this.record("live", { t, kind, reason, position: p.position, pool: p.pool, sigs });
@@ -1016,7 +1064,7 @@ export class LiveMm {
   // ── results ───────────────────────────────────────────────────────────────────
   /** Called in the same save that ends a copy's sale (or its close, when there is nothing to sell). */
   private queueResult(
-    x: { leaderPosition: string; position: string; pool: string; mintX: string; closeSigs: SentSig[]; moveSigs?: string[]; openSigs?: string[]; failedSigs?: string[]; openedAt?: number; saleSigs?: string[] },
+    x: { leaderPosition: string; family?: string; position: string; pool: string; mintX: string; closeSigs: SentSig[]; moveSigs?: string[]; openSigs?: string[]; failedSigs?: string[]; openedAt?: number; saleSigs?: string[] },
     closedAt: number,
     unsold: bigint,
     why?: string,
@@ -1024,7 +1072,7 @@ export class LiveMm {
     const reason = why ?? (x.openSigs?.length ? undefined : "open_unknown");
     const sigs = [...new Set([...(x.openSigs ?? []), ...(x.moveSigs ?? []), ...(x.failedSigs ?? []), ...x.closeSigs.map((c) => c.sig), ...(x.saleSigs ?? [])])];
     this.results.set(x.position, {
-      position: x.position, leaderPosition: x.leaderPosition, pool: x.pool, mintX: x.mintX, openedAt: x.openedAt, closedAt,
+      position: x.position, leaderPosition: x.leaderPosition, family: x.family, pool: x.pool, mintX: x.mintX, openedAt: x.openedAt, closedAt,
       complete: reason === undefined, why: reason, sigs, unsold: unsold.toString(), moves: x.moveSigs?.length ?? 0, tries: 0, nextAt: 0,
     });
   }
@@ -1082,7 +1130,7 @@ export class LiveMm {
         if (r.complete) { this.realized.lamports += exRent; this.realized.positions++; }
         this.save();
         this.record("live", {
-          t: now, kind: "position_result", complete: r.complete, why: r.why, position: r.position, leaderPosition: r.leaderPosition, pool: r.pool, mint: r.mintX,
+          t: now, kind: "position_result", complete: r.complete, why: r.why, position: r.position, leaderPosition: r.leaderPosition, family: r.family, pool: r.pool, mint: r.mintX,
           openedAt: r.openedAt ?? null, closedAt: r.closedAt, holdSec: r.openedAt !== undefined ? r.closedAt - r.openedAt : null, moves: r.moves,
           lotLamports: this.opts.lotLamports.toString(), netLamports: res.netLamports.toString(), netExRentLamports: exRent.toString(),
           rentHeldLamports: res.rentHeldLamports.toString(), feeLamports: res.feeLamports.toString(), txs: r.sigs.length, read: res.read, missing: res.missing, unsold: r.unsold,

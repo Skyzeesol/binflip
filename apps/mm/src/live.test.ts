@@ -190,6 +190,44 @@ describe("LiveMm open/close races (no RPC, nothing sent)", () => {
     expect(kinds(s.records).at(-1)).toBe("open_skipped:same_pool");
   });
 
+  it("familyMax: one family cannot take the other's slots; earlier copies get their family from chain", async () => {
+    const s = setup({ maxPositions: 4 });
+    (s.mm as unknown as { opts: { familyMax: number } }).opts.familyMax = 2;
+    s.holdAll({ poolInfo: true });
+    const opens = [
+      s.mm.onLeaderOpen({ leaderPosition: "A1", pool: "P1", t: 0, family: "FA" }),
+      s.mm.onLeaderOpen({ leaderPosition: "A2", pool: "P2", t: 0, family: "FA" }),
+      s.mm.onLeaderOpen({ leaderPosition: "A3", pool: "P3", t: 0, family: "FA" }), // third of family A: refused before any RPC
+      s.mm.onLeaderOpen({ leaderPosition: "B1", pool: "P4", t: 0, family: "FB" }),
+    ];
+    await tick();
+    expect(s.calls.poolInfo).toBe(3);
+    s.gates.poolInfo.forEach((g) => g.open());
+    await Promise.all(opens);
+    expect(s.records.filter((r) => r.kind === "open_skipped")).toEqual([expect.objectContaining({ leaderPosition: "A3", reason: "family_max" })]);
+    expect(s.mm.familyCount("FA")).toBe(2);
+    expect(s.mm.familyCount("FB")).toBe(1);
+    expect(s.mm.status().families).toEqual({ FA: 2, FB: 1 });
+    s.holdAll({ poolInfo: false });
+    await s.mm.onLeaderOpen({ leaderPosition: "B2", pool: "P5", t: 1, family: "FB" }); // family B still has a slot
+    expect(s.mm.familyCount("FB")).toBe(2);
+    await s.mm.onLeaderOpen({ leaderPosition: "B3", pool: "P6", t: 1, family: "FB" });
+    expect(kinds(s.records).at(-1)).toBe("open_skipped:max_positions"); // 4 of 4 in all
+
+    // the family is persisted, and copies from before the option (no family) are filled in once
+    const r = setup({ maxPositions: 4, dir: s.dir });
+    expect(r.mm.familyCount("FA")).toBe(2);
+    const st = JSON.parse(fs.readFileSync(path.join(s.dir, "state.json"), "utf8"));
+    for (const p of [...st.positions, ...(st.opening ?? [])]) if (p.leaderPosition === "A1") delete p.family;
+    fs.writeFileSync(path.join(s.dir, "state.json"), JSON.stringify(st));
+    const u = setup({ maxPositions: 4, dir: s.dir });
+    expect(u.mm.unknownFamilies()).toEqual(["A1"]);
+    expect(u.mm.familyCount("FA")).toBe(1);
+    expect(u.mm.assignFamilies(new Map([["A1", "FA"], ["ZZ", "FX"]]))).toBe(1);
+    expect(u.mm.unknownFamilies()).toEqual([]);
+    expect(u.mm.familyCount("FA")).toBe(2);
+  });
+
   it("a duplicate open signal for the same leader position opens once", async () => {
     const s = setup();
     s.holdAll({ poolInfo: true });

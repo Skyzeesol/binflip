@@ -169,6 +169,20 @@ printf 'MM_LEADER_FUNDERS=GcEZcxtJFj2yBHmc912ThoeEXTy1fzeSizRz8NPQqUr4\n' >> .en
 grep -h . mm-data/leaders.*.jsonl | tail -5
 ```
 
+### Aile başına hak (`MM_MAX_PER_FAMILY`)
+
+Bir **aile**, cüzdanın bulunduğu fon cüzdanıdır (`MM_LEADER_FUNDERS`; elle yazılan cüzdanın ailesi kendisidir). Haklar ortak olunca sık açılış yapan aile hepsini tutuyor (25 Aralık: 3 hakkın 3'ü A ailesinde, günde 173 açılış `max_positions` ile atlandı, B'den hiç kopya açılmadı).
+
+```bash
+printf 'MM_MAX_POSITIONS=4\nMM_MAX_PER_FAMILY=2\n' >> .env.mm
+```
+
+- Bir aile kendi payını doldurunca açılışı `open_skipped:family_max` ile atlanır; diğer ailenin hakkına girmez. Toplam yine `MM_MAX_POSITIONS`.
+- Varsayılan 0 (kapalı). `MM_MAX_POSITIONS`'tan büyük olamaz; tek aile varken servis başlamaz.
+- Kopyalar ailesini kaydeder (`live-state.json`, `open`, `position_result` kayıtlarında `family`). Bu ayardan önce açılmış kopyaların ailesi açılışta zincirden okunur (lider pozisyonunun sahibi → fon cüzdanı); okunamazsa dakikada bir yeniden denenir, o arada sadece toplam sınıra sayılırlar.
+- `/health` durumunda `families` (aile → kopya sayısı) görünür.
+- Açık kopyalar varken kurulabilir: servis `live-state.json`'dan devam eder.
+
 ## Durdurma
 
 | Ne istiyorsun | Komut |
