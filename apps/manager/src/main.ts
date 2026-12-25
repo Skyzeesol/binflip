@@ -4,7 +4,7 @@ import { syncLedgers } from "./ledgerSync.js";
 import { AdoptionGate, creationSignature } from "./adopt.js";
 import { sellStrandedTokens } from "./strandedTokens.js";
 import { Redis } from "ioredis";
-import { and, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { PublicKey } from "@solana/web3.js";
 import {
   DlmmTxBuilder,
@@ -209,6 +209,21 @@ async function manageAll(
       .where(and(eq(schema.positions.state, "OPENING"), eq(schema.positions.dryRun, true), eq(schema.positions.depositedSol, 0n), lt(schema.positions.openedAt, new Date(Date.now() - 60_000))))
       .returning({ id: schema.positions.id, userId: schema.positions.userId });
     for (const p of stale) await notify(p.userId, "[DENEME] Fonlama gelmedi: boş kopya 1 dk sonra kapatılırdı (rent geri alınır).");
+  }
+
+  if (!dryRun) {
+    // Live empty copies left behind (a half-failed open, or a close_empty job that was lost): close them and get the
+    // rent back. The executor re-checks the chain; a copy that does hold liquidity is marked funded instead.
+    const empty = await db
+      .select({ id: schema.positions.id })
+      .from(schema.positions)
+      .where(and(eq(schema.positions.state, "OPENING"), eq(schema.positions.dryRun, false), eq(schema.positions.depositedSol, 0n), isNotNull(schema.positions.ourPosition), isNull(schema.positions.fundedAt), lt(schema.positions.openedAt, new Date(Date.now() - 3 * 60_000))))
+      .catch(() => []);
+    for (const e of empty) {
+      await management
+        .add("manage", { positionId: e.id, kind: "close_empty", reason: "unfunded_empty", activeId: 0 }, { jobId: `mgmt_${e.id}_close_empty_sweep`, attempts: 3, backoff: { type: "exponential", delay: 30_000 }, removeOnComplete: true, removeOnFail: 100 })
+        .catch(() => undefined);
+    }
   }
 
   // Fund protection and DAMM V2 / DLMM Pro exits run every tick, whether or not there are DLMM positions.

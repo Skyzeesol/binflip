@@ -786,6 +786,7 @@ Kullanıcı (sesli): "Tamam. DLMM Pro'yu da çalıştıralım artık." Program `
 - Migration 0021: `protocol` enum'una `dlmm_pro`. Dinleyici DLMM Pro programını da izler.
 - **Mainnet simülasyonu (imza kontrolü kapalı, zincire bir şey gönderilmedi):** başka bir cüzdanın SOL havuzundaki gerçek pozisyonunda claim 35k CU, aralıktan %50 çekme 42k, %30 çekme (bps) 43k, claim + hepsini çek + kapat 102k; yeni pozisyon açma + iki aralığa ekleme 124k; mevcut pozisyona yeni aralık açıp ekleme 67k. Hepsi hatasız.
 - **Doğrulanmadı:** gerçek parayla hiçbir işlem; zap ile iki taraflı ekleme uçtan uca; Token-2022 transfer vergili token'lar; liderin `remove_position` ile slot sildiği durum (aralıkla eşleme bunu karşılamalı ama örnek yok); Smart Token Retention DLMM Pro'da yok.
+- **Güncelleme (25 Ara):** program 18 Aralık'ta 0.2.0'a yükseltildi, SDK 0.2.0'a geçildi (bkz. §61).
 - **Meteora'nın kendi kaynakları (kullanıcı: "Meteora'nın kendi paylaşımlarına bak"):** `github.com/MeteoraAg/dlmm-pro-sdk` (README, `docs.md`, CHANGELOG) okundu; docs.meteora.ag bu ortamdan erişilemedi. Bulgular:
   - Pozisyon = Token-2022 NFT + en fazla 45 slot; `expand_position` / `remove_position` `layoutVersion`'ı artırır (bizim aralıkla eşlememiz bunu karşılar). Açma/ekleme/claim akışı dokümandaki örnekle aynı.
   - `close_position` bir slotta likidite, bekleyen fee **ya da bekleyen ödül** varken `PositionIsNotEmpty` ile reddedilir. Kapanışa likidite madenciliği olan havuzlarda her ödül slotu için `claim_reward` eklendi (ödül token'ı cüzdanda kalır, satılmaz; ödüllü havuzda simüle edilmedi).
@@ -845,3 +846,14 @@ Kullanıcı: PLEDGY/SOL kopyası (lider %37, bizde "%7"). Zincir: havuzda net **
 - **Düzeltme:** zincir defteri işlem sırasıyla `net += in − out − fee` ve `peak = max(peak, net)` tutar (`core/meteora/ledger.ts` `stepCapital`, `ledgerInvested`). Flip, geri flip ve compound net'i değiştirmez; claim edilen fee net'i düşürür. Panel (`positionMetrics`), Telegram `/pozlar` ve eski satırların TP/SL tabanı (`pnlBasis`) Invested ve PnL %'yi `peak`'e göre hesaplar; PnL tutarı aynı.
 - Eski defterler (`peak` yok) aynı hesaplarla baştan yeniden okunur (`needsRebuild`; kapalılar dahil, turda 15 pozisyon). O zamana kadar Σ in kullanılır.
 - TP/SL zaten `deposited_sol` ile ölçülüyordu (flip eklemeleri onu artırmaz), etkilenmedi.
+
+## 61. DLMM Pro program yükseltmesi: boş açılan Pro kopyaları (25 Aralık 2026)
+
+Kullanıcı: "hala pro pozları açmıyo" + panelde 8+ DLMM Pro satırı "Okunuyor…", Invested 1,56, değer 0. Zincir: Meteora DLMM Pro programını **18 Aralık 03:02 UTC'de 0.2.0'a yükseltti** (SDK 0.2.0 aynı gün npm'de). 24–25 Aralık'ta 16 kopya açılışında `open_position` (hesapları değişmedi) geçti, `add_liquidity` (0.2.0'da `pool_authority` eklendi) eski SDK yüzünden düştü: 16 boş pozisyon, her birinde ~0,012 SOL rent; bir zap alımı (~0,31 SOL token) cüzdanda. Yarım açılış kaydı **planlanan tutarı yatırılmış** sayıyordu (ACTIVE, 1,56 SOL), boş kopya kapatma da devreye girmiyordu.
+- SDK `@meteora-ag/dlmm-pro-sdk` 0.2.0. Çözücü eski işlemleri de okur: değişen talimatların 0.1.0 hesap listeleri `core/meteora/dlmmProV1Accounts.ts`; `accountNamesFor` 0.2.0 düzenindeki `pool_authority` yerinde sabit PDA (`FSUXyU…`) yoksa eski listeyi kullanır.
+- Yarım kalan kopya açılışı artık **boş** kaydedilir (OPENING, yatırılan 0) ve 1 dk sonra boş kopya kontrolü kuyruğa girer: boşsa kapatılır (rent geri), içinde likidite varsa ölçülen değerle ACTIVE yapılır (`markFunded`, bildirim).
+- Manager canlıda her turda OPENING + yatırılan 0 + zincir adresi olan, 3 dk'dan eski kayıtları kapatma kuyruğuna koyar (kaybolan işler için).
+- Migration 0022: yarım açılışı olup hiç onaylanmış ekleme/flip/compound'u olmayan canlı kayıtlar boşa çekilir → manager kapatır.
+- Mainnet simülasyonu (imza kontrolü kapalı, SDK 0.2.0): boş Pro pozisyonunu kapatma 83k CU, mevcut pozisyona 0,05 SOL ekleme 55k CU.
+- Zap token'ı: pozisyonlar kapanınca §56 taraması (30 dk sonra) satar.
+- Not: boş veritabanında migration'ları tek seferde çalıştırmak 0016'da (aynı transaction'da yeni enum değeri) düşüyor; sunucuyu etkilemez (sırayla uygulandı).

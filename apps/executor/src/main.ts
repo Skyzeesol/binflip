@@ -483,9 +483,16 @@ async function handleEvent(db: Db, eventId: string, config: Config, live: Live |
     // record the copy anyway, so it is managed and still follows the leader's exit instead of
     // sitting untracked in the wallet. Never re-sent automatically.
     if (plan.do === "open" && progress.position && !ours) {
-      await applyToPositions(db, plan, action, ev, cs.managementMode, null, false, t.id, progress.position, l.agentWalletId, exitRulesOf(cs)).catch((e) =>
-        log.error({ err: (e as Error).message }, "could not record the partially opened position"),
-      );
+      // Recorded as an unfunded open (nothing is known to be in it): the empty-copy check closes it
+      // after ~1 min and gets the rent back, or, if a deposit did land, marks it funded with its real value.
+      // (Recording the planned amount showed 1.56 SOL "invested" on 16 empty DLMM Pro positions, 25 Dec.)
+      const emptyPlan = { ...plan, amountSol: 0n, empty: true };
+      await applyToPositions(db, emptyPlan, action, ev, cs.managementMode, null, false, t.id, progress.position, l.agentWalletId, exitRulesOf(cs))
+        .then(async () => {
+          const [p] = await db.select({ id: schema.positions.id }).from(schema.positions).where(and(eq(schema.positions.userId, ev.userId), eq(schema.positions.ourPosition, progress.position!)));
+          if (p) await l.managementQueue!.add("manage", { positionId: p.id, kind: "close_empty", reason: "unfunded_empty", activeId: 0 }, { jobId: `mgmt_${p.id}_close_empty`, delay: 60_000, attempts: 3, backoff: { type: "exponential", delay: 10_000 } });
+        })
+        .catch((e) => log.error({ err: (e as Error).message }, "could not record the partially opened position"));
     }
     const left = await zapLeftover(l.builder, progress, log);
     if (left && action.pool) {

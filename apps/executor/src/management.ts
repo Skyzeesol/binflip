@@ -550,7 +550,7 @@ export function startManagement(p: {
       // An open whose funding add failed: the NFT position exists but holds nothing.
       const r = await p.pro.slots(pos.ourPosition);
       if (r.status === "error") throw new Error(r.message);
-      if (r.status === "ok" && r.slots.some((x) => x.liquidity > 0n)) return { skipped: "funded" };
+      if (r.status === "ok" && r.slots.some((x) => x.liquidity > 0n)) return markFunded(pos, label);
       if (r.status === "missing") {
         await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "unfunded_empty" }).where(eq(schema.positions.id, pos.id));
         return { closedEmpty: true };
@@ -558,13 +558,33 @@ export function startManagement(p: {
       built = await p.pro.close({ pool: pos.pool, position: pos.ourPosition });
     } else {
       const chain = await builder.positionBins(pos.pool, pos.ourPosition);
-      if (chain.bins.some((b) => b.x > 0 || b.y > 0)) return { skipped: "funded" };
+      if (chain.bins.some((b) => b.x > 0 || b.y > 0)) return markFunded(pos, label);
       built = await builder.remove({ pool: pos.pool, position: pos.ourPosition, bps: 10_000, close: true });
     }
     for (const [i, tx] of built.txs.entries()) await sender.send(tx, built.extraSigners.get(i) ?? [], { priorityMicroLamports: config.PRIORITY_FEE_MICROLAMPORTS });
     await db.update(schema.positions).set({ state: "CLOSED", closedAt: new Date(), closeReason: "unfunded_empty" }).where(eq(schema.positions.id, pos.id));
     await notify(pos.userId, `[CANLI] ${label}: fonlama gelmedi, boş kopya kapatıldı ve rent geri alındı.`);
     return { closedEmpty: true };
+  }
+
+  /**
+   * A copy recorded as unfunded (its open failed half-way) that does hold liquidity: part of the deposit
+   * landed. Manage it from its measured value; PnL is counted from here (what went in exactly is not known).
+   */
+  async function markFunded(pos: typeof schema.positions.$inferSelect, label: string) {
+    if (pos.fundedAt || pos.depositedSol > 0n) return { skipped: "funded" };
+    const a = alt(pos.protocol);
+    let value: number;
+    if (a) value = await a.positionValue(pos.pool, pos.ourPosition!);
+    else {
+      const [info, pb] = await Promise.all([builder.poolInfo(pos.pool), builder.positionBins(pos.pool, pos.ourPosition!)]);
+      const px = (id: number) => Math.pow(1 + info.binStep / 10_000, id);
+      value = pb.bins.reduce((v, b) => v + (info.solIsY ? b.y + b.x * px(b.id) : b.x + b.y / px(b.id)), 0);
+    }
+    if (!(Number(value) > 0)) return { skipped: "funded_unreadable" };
+    await db.update(schema.positions).set({ state: "ACTIVE", fundedAt: new Date(), depositedSol: BigInt(Math.round(Number(value))) }).where(eq(schema.positions.id, pos.id));
+    await notify(pos.userId, `[CANLI] ${label}: yarım kalan açılışın bir kısmı pozisyona girmiş (${(Number(value) / 1e9).toFixed(4)} SOL). Pozisyon bu değerden yönetime alındı.`);
+    return { markedFunded: true };
   }
 
   /** DAMM V2 copies: TP/SL/trailing exits (no flips — those are a DLMM bin strategy). Re-checked on chain. */

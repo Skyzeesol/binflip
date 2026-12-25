@@ -3,6 +3,7 @@ import { BorshCoder, type Idl } from "@coral-xyz/anchor";
 import bs58 from "bs58";
 import { PROGRAM_IDS } from "../constants.js";
 import { flattenInstructions, type FlatIx, type RawTransaction } from "./rawTx.js";
+import { DLMM_PRO_V1_ACCOUNTS } from "./dlmmProV1Accounts.js";
 
 // @meteora-ag/dlmm's ESM build uses a directory import Node rejects, so load
 // both SDKs through their CommonJS builds.
@@ -10,7 +11,9 @@ const require = createRequire(import.meta.url);
 const DLMM_IDL = (require("@meteora-ag/dlmm") as typeof import("@meteora-ag/dlmm")).IDL;
 const CpAmmIdl = (require("@meteora-ag/cp-amm-sdk") as typeof import("@meteora-ag/cp-amm-sdk")).CpAmmIdl;
 // DLMM Pro: a separate Meteora program (tick ranges, NFT positions), IDL shipped with its official SDK.
-const DlmmProIdl = require("@meteora-ag/dlmm-pro-sdk/idl/dlmm-pro") as { instructions: Array<{ name: string; accounts: Array<{ name: string }> }> };
+const DlmmProIdl = require("@meteora-ag/dlmm-pro-sdk/idl/dlmm-pro") as { instructions: Array<{ name: string; accounts: Array<{ name: string; address?: string }> }> };
+/** DLMM Pro 0.2.0 added this fixed PDA to many instructions (program upgraded on mainnet 18 Dec 2026). */
+const PRO_POOL_AUTHORITY = DlmmProIdl.instructions.flatMap((i) => i.accounts).find((a) => a.name === "pool_authority" && a.address)?.address;
 
 export type Protocol = "dlmm" | "damm_v2" | "dlmm_pro";
 
@@ -94,7 +97,7 @@ function decodeOne(protocol: Protocol, ix: FlatIx): Decoded | null {
   try {
     const dec = coder.instruction.decode(data);
     if (!dec) return null;
-    const names = ixAccountNames[protocol].get(dec.name) ?? [];
+    const names = accountNamesFor(protocol, dec.name, ix.accounts);
     const accounts: Record<string, string> = {};
     names.forEach((n, i) => {
       const a = ix.accounts[i];
@@ -112,6 +115,21 @@ function decodeOne(protocol: Protocol, ix: FlatIx): Decoded | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Account names for an instruction. DLMM Pro transactions sent before the
+ * 0.2.0 upgrade lack the pool_authority account: detect that by the fixed PDA
+ * not being at its 0.2.0 position, and use the 0.1.0 list.
+ */
+export function accountNamesFor(protocol: Protocol, name: string, accounts: string[]): string[] {
+  const names = ixAccountNames[protocol].get(name) ?? [];
+  if (protocol !== "dlmm_pro") return names;
+  const v1 = DLMM_PRO_V1_ACCOUNTS[name];
+  if (!v1) return names;
+  const at = names.indexOf("pool_authority");
+  if (at >= 0 && PRO_POOL_AUTHORITY) return accounts[at] === PRO_POOL_AUTHORITY ? names : v1;
+  return accounts.length < names.length ? v1 : names;
 }
 
 /** BN → bigint, PublicKey → base58, recursively. */
