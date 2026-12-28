@@ -857,3 +857,10 @@ Kullanıcı: "hala pro pozları açmıyo" + panelde 8+ DLMM Pro satırı "Okunuy
 - Mainnet simülasyonu (imza kontrolü kapalı, SDK 0.2.0): boş Pro pozisyonunu kapatma 83k CU, mevcut pozisyona 0,05 SOL ekleme 55k CU.
 - Zap token'ı: pozisyonlar kapanınca §56 taraması (30 dk sonra) satar.
 - Not: boş veritabanında migration'ları tek seferde çalıştırmak 0016'da (aynı transaction'da yeni enum değeri) düşüyor; sunucuyu etkilemez (sırayla uygulandı).
+
+## 62. Token tutma bildirimi döngüsü (28 Aralık 2026)
+
+Kullanıcı: "Kafayı yedi bot". küçükadam kapanışından sonra token satıldı (06:21:34 UTC, +0,8326 SOL), ardından Telegram'a 10 sn'de bir "tutulan token erken satılıyor (lider token'ı sattı)" geldi. Zincirde başka işlem yok, para kaybı yok.
+- **Sebep:** Smart Token Retention izleyicisi (`swapback.ts`, 10 sn) kuyruktaki her bekleyen swap işini "tutuluyor" sayıyordu: zaten erken satışa alınmış ya da tekrar denemesini bekleyen işler de bekleyen (delayed) iş olarak görünüyor. Liderin satış işareti (`leader_sold:<lider>:<mint>`, 10 dk) durdukça aynı işler tekrar öne alınıp her seferinde bildirim gidiyordu.
+- **Düzeltme:** izleyici sadece kaydı hâlâ `planned / holding` olan satışları öne alır (`stillHolding`, testli); öne alınan iş `holding_early_sell` olur ve bir daha bildirim üretmez.
+- Acil durdurma (gerekirse): `redis-cli --scan --pattern "leader_sold:*" | xargs -r redis-cli del` (redis container'ında). Token tutmayı kapatmak ya da lideri duraklatmak eski kodda döngüyü başka nedenle sürdürüyordu.

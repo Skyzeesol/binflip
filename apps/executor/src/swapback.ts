@@ -170,6 +170,10 @@ export function startSwapBack(p: {
       for (const job of held) {
         const h = job.data.hold;
         if (!h) continue;
+        // Only sales still in their hold time: a sale already promoted (early sell, "sell now") or waiting out a
+        // retry backoff is also a delayed job, and re-promoting it every 10 s spammed "erken satılıyor" (28 Dec).
+        const [row] = await db.select({ status: schema.txs.status, reason: schema.txs.reason }).from(schema.txs).where(eq(schema.txs.id, job.data.txId));
+        if (!stillHolding(row)) continue;
         let why: string | null = null;
         const [l] = await db.select().from(schema.leaders).where(eq(schema.leaders.id, h.leaderId));
         const [cs] = l ? await db.select().from(schema.copySettings).where(eq(schema.copySettings.leaderId, l.id)) : [];
@@ -268,6 +272,11 @@ async function userSlippage(db: Db, userId: string): Promise<number> {
 const minBig = (a: bigint, b: bigint) => (a < b ? a : b);
 
 /** After a sale of `sold` out of `amount`: done, or the rest to retry (a pool can fill only part). */
+/** A Smart Token Retention sale that is still waiting out its hold time (not yet promoted, sold or dropped). */
+export function stillHolding(row: { status: string; reason: string | null } | undefined): boolean {
+  return !!row && row.status === "planned" && row.reason === "holding";
+}
+
 export function saleOutcome(amount: bigint, sold: bigint, soldBefore: bigint): { done: boolean; rest: bigint; soldSoFar: bigint } {
   const rest = sold >= amount ? 0n : amount - sold;
   return { done: rest === 0n, rest, soldSoFar: soldBefore + sold };
